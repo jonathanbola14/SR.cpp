@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.14)
 project(upscaler LANGUAGES C CXX)
 
+option(BUILD_EXAMPLES "Build example programs" ON)
+
 # Include ggml as subdirectory (assuming ggml is sibling)
 add_subdirectory(${CMAKE_SOURCE_DIR}/ggml ${CMAKE_BINARY_DIR}/ggml)
 
@@ -21,3 +23,7 @@ install(FILES include/upscaler.h DESTINATION include)
 
 # Install library
 install(TARGETS upscaler ARCHIVE DESTINATION lib)
+
+if (BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif()
