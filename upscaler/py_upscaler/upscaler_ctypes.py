@@ -78,6 +78,18 @@ class UpscalerContext:
             Path("/usr/lib"),
         ]
 
+        # Also check relative to the script being run
+        if len(sys.argv) > 0:
+            script_dir = Path(sys.argv[0]).resolve().parent
+            search_paths.append(script_dir / "build" / "upscaler")
+            search_paths.append(script_dir / ".." / "build" / "upscaler")
+            search_paths.append(script_dir.parent / "build" / "upscaler")
+
+        # Check if running from build directory
+        build_upscaler = Path.cwd() / "upscaler"
+        if build_upscaler.exists():
+            search_paths.append(build_upscaler)
+
         # Add LD_LIBRARY_PATH / DYLD_LIBRARY_PATH
         for env_var in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PATH"]:
             if env_var in os.environ:

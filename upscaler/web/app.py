@@ -16,16 +16,26 @@ from pathlib import Path
 import sys
 
 # Add parent to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
 try:
     import py_upscaler as upscaler
-except ImportError:
+except ImportError as e:
+    print(f"Warning: Failed to import py_upscaler: {e}", file=sys.stderr)
     upscaler = None
+
+# Optional: Pillow for more image formats
+try:
+    from PIL import Image
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
 
 app = FastAPI(
     title="Upscaler API",
-    description="REST API for image upscaling using GGUF models",
+    description="REST API for image upscaling using GGUF models (OpenAI-compatible)",
     version="0.1.0"
 )
 
@@ -44,6 +54,7 @@ app.add_middleware(
 # Global model context
 _model_ctx = None
 _model_path = None
+_model_info_cache = {}
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
@@ -79,6 +90,33 @@ class UpscaleResponse(BaseModel):
     output_shape: List[int]
     error: Optional[str] = None
 
+# OpenAI-compatible image generation request
+class ImageGenerationRequest(BaseModel):
+    prompt: str  # Not used for upscaling, but kept for compatibility
+    model: str = "upscaler"
+    n: int = 1
+    size: Optional[str] = None  # e.g., "1024x1024"
+    response_format: str = "url"  # "url" or "b64_json"
+    user: Optional[str] = None
+
+class ImageGenerationResponse(BaseModel):
+    created: int
+    data: List[dict]
+
+def load_image(path: str) -> np.ndarray:
+    """Load image (PPM, PNG, JPEG) as float32 [0,1]."""
+    ext = Path(path).suffix.lower()
+    
+    if ext == '.ppm':
+        return load_ppm(path)
+    elif ext in ('.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.webp'):
+        if not HAS_PIL:
+            raise ValueError(f"Pillow required for {ext} format. Install: pip install pillow")
+        pil_img = Image.open(path).convert('RGB')
+        return np.array(pil_img).astype(np.float32) / 255.0
+    else:
+        raise ValueError(f"Unsupported image format: {ext}")
+
 def load_ppm(path: str) -> np.ndarray:
     """Load PPM image as float32 [0,1]."""
     with open(path, "rb") as f:
@@ -93,13 +131,23 @@ def load_ppm(path: str) -> np.ndarray:
         data = np.frombuffer(f.read(), dtype=np.uint8)
         return data.reshape(h, w, 3).astype(np.float32) / 255.0
 
-def save_ppm(path: str, img: np.ndarray):
-    """Save float32 [0,1] image as PPM."""
+def save_image(path: str, img: np.ndarray):
+    """Save image (PPM, PNG)."""
+    ext = Path(path).suffix.lower()
     h, w, c = img.shape
-    with open(path, "wb") as f:
-        f.write(f"P6\n{w} {h}\n255\n".encode())
-        data = (np.clip(img, 0, 1) * 255).astype(np.uint8)
-        f.write(data.tobytes())
+    
+    if ext == '.ppm':
+        with open(path, "wb") as f:
+            f.write(f"P6\n{w} {h}\n255\n".encode())
+            data = (np.clip(img, 0, 1) * 255).astype(np.uint8)
+            f.write(data.tobytes())
+    elif ext in ('.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.webp'):
+        if not HAS_PIL:
+            raise ValueError(f"Pillow required for {ext} format. Install: pip install pillow")
+        pil_img = Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8))
+        pil_img.save(path)
+    else:
+        raise ValueError(f"Unsupported output format: {ext}")
 
 @app.on_event("startup")
 async def startup():
@@ -108,6 +156,39 @@ async def startup():
 @app.get("/health")
 async def health():
     return {"status": "ok", "model_loaded": _model_ctx is not None}
+
+# OpenAI-compatible models endpoint
+@app.get("/v1/models")
+async def list_models():
+    """List available models (OpenAI-compatible)."""
+    if _model_ctx is None:
+        return {"object": "list", "data": []}
+    
+    # Return currently loaded model
+    if hasattr(_model_ctx, 'model_type_name'):
+        model_type = _model_ctx.model_type_name
+        scale = _model_ctx.scale_factor
+        model_id = f"upscaler/{model_type.lower()}_{scale}x"
+    else:
+        model_type = str(_model_ctx.get_model_type())
+        scale = _model_ctx.get_scale_factor()
+        model_id = f"upscaler/{model_type.lower()}_{scale}x"
+    
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": model_id,
+                "object": "model",
+                "created": int(os.path.getmtime(_model_path)) if _model_path and os.path.exists(_model_path) else 0,
+                "owned_by": "upscaler-lib",
+                "permission": [],
+                "root": model_id,
+                "parent": None,
+                "description": f"{model_type} {scale}x upscaler"
+            }
+        ]
+    }
 
 @app.get("/model/info", response_model=ModelInfo)
 async def model_info():
@@ -134,36 +215,68 @@ async def model_info():
 
 @app.post("/model/load")
 async def load_model(model_file: UploadFile = File(...)):
-    global _model_ctx, _model_path
+    global _model_ctx, _model_path, _model_info_cache
     
     if upscaler is None:
         raise HTTPException(status_code=500, detail="Python bindings not available")
     
+    # Validate file
+    if not model_file.filename or not model_file.filename.endswith('.gguf'):
+        raise HTTPException(status_code=400, detail="File must be a .gguf model")
+    
     # Save uploaded model to temp file
-    with tempfile.NamedTemporaryFile(suffix=".gguf", delete=False) as tmp:
-        shutil.copyfileobj(model_file.file, tmp)
-        tmp_path = tmp.name
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".gguf", delete=False) as tmp:
+            content = await model_file.read()
+            if not content:
+                raise HTTPException(status_code=400, detail="Empty file uploaded")
+            tmp.write(content)
+            tmp_path = tmp.name
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to save uploaded file: {e}")
     
     try:
+        # Close existing model if any
+        if _model_ctx:
+            _model_ctx.close()
+        
         _model_ctx = upscaler.Context()
         _model_ctx.load_model(tmp_path)
         _model_path = tmp_path
         
+        # Cache model info
         if hasattr(_model_ctx, 'model_type_name'):
             model_type = _model_ctx.model_type_name
             scale = _model_ctx.scale_factor
+            in_ch = _model_ctx.input_channels
+            out_ch = _model_ctx.output_channels
         else:
             model_type = str(_model_ctx.get_model_type())
             scale = _model_ctx.get_scale_factor()
+            in_ch = _model_ctx.get_input_channels()
+            out_ch = _model_ctx.get_output_channels()
+        
+        _model_info_cache = {
+            "model_type": model_type,
+            "scale_factor": scale,
+            "input_channels": in_ch,
+            "output_channels": out_ch,
+            "model_id": f"upscaler/{model_type.lower()}_{scale}x"
+        }
         
         return {
             "success": True,
             "model_type": model_type,
-            "scale_factor": scale
+            "scale_factor": scale,
+            "input_channels": in_ch,
+            "output_channels": out_ch
         }
     except Exception as e:
-        os.unlink(tmp_path)
-        raise HTTPException(status_code=400, detail=str(e))
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise HTTPException(status_code=400, detail=f"Failed to load model: {e}")
 
 @app.post("/upscale", response_model=UpscaleResponse)
 async def upscale_image(
@@ -175,21 +288,31 @@ async def upscale_image(
     if _model_ctx is None:
         raise HTTPException(status_code=400, detail="No model loaded. Call /model/load first")
     
-    if not image_file.filename.lower().endswith('.ppm'):
-        raise HTTPException(status_code=400, detail="Only PPM format supported for now")
+    # Validate file
+    if not image_file.filename:
+        raise HTTPException(status_code=400, detail="No file provided")
+    
+    allowed_ext = ('.ppm', '.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.webp')
+    if not image_file.filename.lower().endswith(allowed_ext):
+        raise HTTPException(status_code=400, detail=f"Unsupported format. Allowed: {', '.join(allowed_ext)}")
     
     # Save input to temp file
-    with tempfile.NamedTemporaryFile(suffix=".ppm", delete=False) as tmp_in:
-        shutil.copyfileobj(image_file.file, tmp_in)
+    ext = Path(image_file.filename).suffix.lower()
+    with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp_in:
+        content = await image_file.read()
+        if not content:
+            raise HTTPException(status_code=400, detail="Empty file uploaded")
+        tmp_in.write(content)
         in_path = tmp_in.name
     
-    # Output temp file
-    out_fd, out_path = tempfile.mkstemp(suffix=".ppm")
+    # Output temp file (use same extension as input, or .ppm default)
+    out_ext = ext if ext in ('.ppm', '.png') else '.ppm'
+    out_fd, out_path = tempfile.mkstemp(suffix=out_ext)
     os.close(out_fd)
     
     try:
         # Load image
-        img = load_ppm(in_path)
+        img = load_image(in_path)
         input_shape = list(img.shape)
         
         # Prepare scale mode
@@ -209,7 +332,7 @@ async def upscale_image(
         output_shape = list(out.shape)
         
         # Save output
-        save_ppm(out_path, out)
+        save_image(out_path, out)
         
         return UpscaleResponse(
             success=True,
@@ -229,7 +352,37 @@ async def upscale_image(
 async def download_result(path: str):
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(path, media_type="image/x-portable-pixmap", filename="upscaled.ppm")
+    
+    ext = Path(path).suffix.lower()
+    media_types = {
+        '.ppm': 'image/x-portable-pixmap',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.bmp': 'image/bmp',
+        '.tiff': 'image/tiff',
+        '.webp': 'image/webp',
+    }
+    media_type = media_types.get(ext, 'application/octet-stream')
+    return FileResponse(path, media_type=media_type, filename=f"upscaled{ext}")
+
+# OpenAI-compatible image generation (upscaling)
+@app.post("/v1/images/generations", response_model=ImageGenerationResponse)
+async def generate_image(request: ImageGenerationRequest):
+    """OpenAI-compatible image generation endpoint for upscaling.
+    
+    Note: This endpoint upscales an image. The 'prompt' field should contain
+    a base64-encoded input image, or use the 'image' field in multipart form.
+    """
+    if _model_ctx is None:
+        raise HTTPException(status_code=400, detail="No model loaded. Call /model/load first")
+    
+    # For simplicity, we'll use the existing upscale endpoint logic
+    # In a full implementation, you'd accept base64 or multipart image here
+    raise HTTPException(
+        status_code=501, 
+        detail="Use POST /upscale with multipart form for now. OpenAI-compatible base64 support coming soon."
+    )
 
 @app.delete("/model/unload")
 async def unload_model():
