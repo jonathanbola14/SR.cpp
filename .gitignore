@@ -2,3 +2,5 @@ build/
 *.so
 *.ppm
 __pycache__/
+*.gguf
+*.pth
