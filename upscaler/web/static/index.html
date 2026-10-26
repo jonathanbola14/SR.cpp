@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Upscaler Web Interface</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #f5f5f5;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container {
+            max-width: 900px;
+            margin: 0 auto;
+        }
+        h1 {
+            color: #333;
+            margin-bottom: 20px;
+            font-size: 2rem;
+        }
+        .card {
+            background: white;
+            border-radius: 12px;
+            padding: 24px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+        }
+        .card h2 {
+            color: #444;
+            margin-bottom: 16px;
+            font-size: 1.25rem;
+            border-bottom: 1px solid #eee;
+            padding-bottom: 12px;
+        }
+        .form-group {
+            margin-bottom: 16px;
+        }
+        label {
+            display: block;
+            margin-bottom: 6px;
+            font-weight: 500;
+            color: #555;
+        }
+        input[type="file"] {
+            width: 100%;
+            padding: 12px;
+            border: 2px dashed #ddd;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: border-color 0.2s;
+        }
+        input[type="file"]:hover {
+            border-color: #007bff;
+        }
+        select, input[type="number"] {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 14px;
+        }
+        .row {
+            display: flex;
+            gap: 16px;
+        }
+        .row .form-group {
+            flex: 1;
+        }
+        button {
+            padding: 12px 24px;
+            background: #007bff;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s;
+            width: 100%;
+        }
+        button:hover:not(:disabled) {
+            background: #0056b3;
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        .btn-secondary {
+            background: #6c757d;
+        }
+        .btn-secondary:hover:not(:disabled) {
+            background: #545b62;
+        }
+        .info-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 12px;
+        }
+        .info-item {
+            background: #f8f9fa;
+            padding: 12px;
+            border-radius: 6px;
+        }
+        .info-label {
+            font-size: 12px;
+            color: #888;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .info-value {
+            font-size: 18px;
+            font-weight: 600;
+            color: #333;
+            margin-top: 4px;
+        }
+        .preview-container {
+            display: flex;
+            gap: 20px;
+            flex-wrap: wrap;
+            margin-top: 20px;
+        }
+        .preview-box {
+            flex: 1;
+            min-width: 250px;
+        }
+        .preview-box h3 {
+            font-size: 14px;
+            color: #666;
+            margin-bottom: 8px;
+        }
+        .preview-box img {
+            width: 100%;
+            border-radius: 8px;
+            border: 1px solid #eee;
+            background: #fafafa;
+        }
+        .progress {
+            width: 100%;
+            height: 6px;
+            background: #eee;
+            border-radius: 3px;
+            overflow: hidden;
+            display: none;
+        }
+        .progress-bar {
+            height: 100%;
+            background: #007bff;
+            width: 0%;
+            transition: width 0.3s;
+        }
+        .error {
+            color: #dc3545;
+            padding: 12px;
+            background: #fff5f5;
+            border-radius: 6px;
+            margin-top: 16px;
+            display: none;
+        }
+        .success {
+            color: #28a745;
+            padding: 12px;
+            background: #f0fff4;
+            border-radius: 6px;
+            margin-top: 16px;
+            display: none;
+        }
+        .drop-zone {
+            border: 2px dashed #ddd;
+            border-radius: 8px;
+            padding: 40px;
+            text-align: center;
+            transition: all 0.2s;
+            cursor: pointer;
+        }
+        .drop-zone:hover, .drop-zone.dragover {
+            border-color: #007bff;
+            background: #f0f7ff;
+        }
+        .drop-zone.has-file {
+            border-color: #28a745;
+            background: #f0fff4;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🔍 Upscaler Web Interface</h1>
+        
+        <!-- Model Load Section -->
+        <div class="card">
+            <h2>1. Load Model</h2>
+            <div class="form-group">
+                <label for="modelFile">GGUF Model File (.gguf)</label>
+                <div class="drop-zone" id="modelDropZone">
+                    <input type="file" id="modelFile" accept=".gguf" style="display: none;">
+                    <p id="modelDropText">Click or drag a .gguf model file here</p>
+                    <p id="modelFileName" style="display: none; color: #28a745; font-weight: 500;"></p>
+                </div>
+            </div>
+            <button id="loadModelBtn" class="btn-secondary" disabled>Load Model</button>
+            <div id="loadError" class="error"></div>
+            <div id="loadSuccess" class="success"></div>
+            
+            <!-- Model Info -->
+            <div id="modelInfo" class="info-grid" style="display: none; margin-top: 20px;">
+                <div class="info-item">
+                    <div class="info-label">Model Type</div>
+                    <div class="info-value" id="infoType">-</div>
+                </div>
+                <div class="info-item">
+                    <div class="info-label">Scale Factor</div>
+                    <div class="info-value" id="infoScale">-x</div>
+                </div>
+                <div class="info-item">
+                    <div class="info-label">Input Channels</div>
+                    <div class="info-value" id="infoInCh">-</div>
+                </div>
+                <div class="info-item">
+                    <div class="info-label">Output Channels</div>
+                    <div class="info-value" id="infoOutCh">-</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Upscale Section -->
+        <div class="card">
+            <h2>2. Upscale Image</h2>
+            <div class="form-group">
+                <label for="imageFile">Input Image (PPM format)</label>
+                <div class="drop-zone" id="imageDropZone">
+                    <input type="file" id="imageFile" accept=".ppm" style="display: none;">
+                    <p id="imageDropText">Click or drag a .ppm image here</p>
+                    <p id="imageFileName" style="display: none; color: #28a745; font-weight: 500;"></p>
+                </div>
+            </div>
+            
+            <div class="row">
+                <div class="form-group">
+                    <label for="scaleMode">Scale Mode</label>
+                    <select id="scaleMode">
+                        <option value="bicubic">Bicubic (Best Quality)</option>
+                        <option value="bilinear">Bilinear (Fast)</option>
+                        <option value="nearest">Nearest Neighbor (Fastest)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="outWidth">Output Width (optional)</label>
+                    <input type="number" id="outWidth" placeholder="Auto" min="1">
+                </div>
+                <div class="form-group">
+                    <label for="outHeight">Output Height (optional)</label>
+                    <input type="number" id="outHeight" placeholder="Auto" min="1">
+                </div>
+            </div>
+            
+            <button id="upscaleBtn" disabled>Upscale Image</button>
+            <div class="progress" id="progressBar"><div class="progress-bar"></div></div>
+            <div id="upscaleError" class="error"></div>
+            <div id="upscaleSuccess" class="success"></div>
+        </div>
+
+        <!-- Preview Section -->
+        <div class="card" id="previewCard" style="display: none;">
+            <h2>3. Results</h2>
+            <div class="preview-container">
+                <div class="preview-box">
+                    <h3>Original</h3>
+                    <img id="previewInput" src="" alt="Input">
+                </div>
+                <div class="preview-box">
+                    <h3>Upscaled</h3>
+                    <img id="previewOutput" src="" alt="Output">
+                </div>
+            </div>
+            <div style="margin-top: 16px;">
+                <a id="downloadBtn" class="btn-secondary" style="display: inline-block; text-decoration: none; padding: 12px 24px;">Download Result</a>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = '';
+        
+        // DOM elements
+        const modelDropZone = document.getElementById('modelDropZone');
+        const modelFileInput = document.getElementById('modelFile');
+        const modelDropText = document.getElementById('modelDropText');
+        const modelFileName = document.getElementById('modelFileName');
+        const loadModelBtn = document.getElementById('loadModelBtn');
+        const loadError = document.getElementById('loadError');
+        const loadSuccess = document.getElementById('loadSuccess');
+        const modelInfo = document.getElementById('modelInfo');
+        
+        const imageDropZone = document.getElementById('imageDropZone');
+        const imageFileInput = document.getElementById('imageFile');
+        const imageDropText = document.getElementById('imageDropText');
+        const imageFileName = document.getElementById('imageFileName');
+        const scaleMode = document.getElementById('scaleMode');
+        const outWidth = document.getElementById('outWidth');
+        const outHeight = document.getElementById('outHeight');
+        const upscaleBtn = document.getElementById('upscaleBtn');
+        const progressBar = document.getElementById('progressBar');
+        const progressBarInner = progressBar.querySelector('.progress-bar');
+        const upscaleError = document.getElementById('upscaleError');
+        const upscaleSuccess = document.getElementById('upscaleSuccess');
+        const previewCard = document.getElementById('previewCard');
+        const previewInput = document.getElementById('previewInput');
+        const previewOutput = document.getElementById('previewOutput');
+        const downloadBtn = document.getElementById('downloadBtn');
+        
+        let modelFile = null;
+        let imageFile = null;
+        let resultPath = null;
+        
+        // Drag and drop handlers
+        function setupDropZone(dropZone, fileInput, dropText, fileNameElem, onFileSelect) {
+            dropZone.addEventListener('click', () => fileInput.click());
+            
+            dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                dropZone.classList.add('dragover');
+            });
+            
+            dropZone.addEventListener('dragleave', () => {
+                dropZone.classList.remove('dragover');
+            });
+            
+            dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                dropZone.classList.remove('dragover');
+                const file = e.dataTransfer.files[0];
+                if (file) {
+                    fileInput.files = e.dataTransfer.files;
+                    onFileSelect(file);
+                }
+            });
+            
+            fileInput.addEventListener('change', (e) => {
+                if (e.target.files[0]) {
+                    onFileSelect(e.target.files[0]);
+                }
+            });
+        }
+        
+        setupDropZone(modelDropZone, modelFileInput, modelDropText, modelFileName, (file) => {
+            if (!file.name.endsWith('.gguf')) {
+                showError(loadError, 'Please select a .gguf file');
+                return;
+            }
+            modelFile = file;
+            modelDropText.style.display = 'none';
+            modelFileName.textContent = file.name;
+            modelFileName.style.display = 'block';
+            modelDropZone.classList.add('has-file');
+            loadModelBtn.disabled = false;
+            hideMessages();
+        });
+        
+        setupDropZone(imageDropZone, imageFileInput, imageDropText, imageFileName, (file) => {
+            if (!file.name.endsWith('.ppm')) {
+                showError(upscaleError, 'Please select a .ppm file');
+                return;
+            }
+            imageFile = file;
+            imageDropText.style.display = 'none';
+            imageFileName.textContent = file.name;
+            imageFileName.style.display = 'block';
+            imageDropZone.classList.add('has-file');
+            upscaleBtn.disabled = false;
+            hideMessages();
+        });
+        
+        // Load model
+        loadModelBtn.addEventListener('click', async () => {
+            if (!modelFile) return;
+            
+            loadModelBtn.disabled = true;
+            loadModelBtn.textContent = 'Loading...';
+            hideMessages();
+            
+            const formData = new FormData();
+            formData.append('model_file', modelFile);
+            
+            try {
+                const response = await fetch('/model/load', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                const data = await response.json();
+                
+                if (!response.ok) throw new Error(data.detail || 'Failed to load model');
+                
+                document.getElementById('infoType').textContent = data.model_type;
+                document.getElementById('infoScale').textContent = data.scale_factor + 'x';
+                document.getElementById('infoInCh').textContent = '3'; // Would need API update
+                document.getElementById('infoOutCh').textContent = '3'; // Would need API update
+                modelInfo.style.display = 'grid';
+                showSuccess(loadSuccess, `Model loaded: ${data.model_type} (${data.scale_factor}x)`);
+                
+                // Enable upscale section
+                upscaleBtn.disabled = false;
+            } catch (err) {
+                showError(loadError, err.message);
+            } finally {
+                loadModelBtn.disabled = false;
+                loadModelBtn.textContent = 'Load Model';
+            }
+        });
+        
+        // Upscale image
+        upscaleBtn.addEventListener('click', async () => {
+            if (!imageFile) return;
+            
+            upscaleBtn.disabled = true;
+            upscaleBtn.textContent = 'Upscaling...';
+            progressBar.style.display = 'block';
+            progressBarInner.style.width = '0%';
+            hideMessages();
+            previewCard.style.display = 'none';
+            
+            // Simulate progress
+            let progress = 0;
+            const progressInterval = setInterval(() => {
+                progress += Math.random() * 15;
+                if (progress > 90) progress = 90;
+                progressBarInner.style.width = progress + '%';
+            }, 200);
+            
+            const formData = new FormData();
+            formData.append('image_file', imageFile);
+            formData.append('scale_mode', scaleMode.value);
+            if (outWidth.value) formData.append('out_width', outWidth.value);
+            if (outHeight.value) formData.append('out_height', outHeight.value);
+            
+            try {
+                const response = await fetch('/upscale', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                clearInterval(progressInterval);
+                progressBarInner.style.width = '100%';
+                
+                const data = await response.json();
+                
+                if (!response.ok) throw new Error(data.detail || 'Upscaling failed');
+                
+                // Show previews
+                const inputUrl = URL.createObjectURL(imageFile);
+                previewInput.src = inputUrl;
+                previewOutput.src = `/upscale/download?path=${encodeURIComponent(data.output_path)}`;
+                previewCard.style.display = 'block';
+                
+                // Setup download
+                resultPath = data.output_path;
+                downloadBtn.href = `/upscale/download?path=${encodeURIComponent(data.output_path)}`;
+                downloadBtn.download = 'upscaled.ppm';
+                
+                showSuccess(upscaleSuccess, 
+                    `Success! ${data.input_shape.join('x')} → ${data.output_shape.join('x')}`);
+            } catch (err) {
+                clearInterval(progressInterval);
+                showError(upscaleError, err.message);
+            } finally {
+                upscaleBtn.disabled = false;
+                upscaleBtn.textContent = 'Upscale Image';
+                progressBar.style.display = 'none';
+            }
+        });
+        
+        function showError(elem, msg) {
+            elem.textContent = msg;
+            elem.style.display = 'block';
+        }
+        
+        function showSuccess(elem, msg) {
+            elem.textContent = msg;
+            elem.style.display = 'block';
+        }
+        
+        function hideMessages() {
+            loadError.style.display = 'none';
+            loadSuccess.style.display = 'none';
+            upscaleError.style.display = 'none';
+            upscaleSuccess.style.display = 'none';
+        }
+    </script>
+</body>
+</html>

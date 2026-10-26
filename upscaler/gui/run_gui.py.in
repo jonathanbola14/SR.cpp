@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""
+Launcher for upscaler GUI.
+"""
+import sys
+from pathlib import Path
+
+# Add the gui directory to path
+gui_dir = Path(__file__).parent.parent / "share" / "upscaler" / "gui"
+if not gui_dir.exists():
+    # Development mode - use source directory
+    gui_dir = Path(__file__).parent / ".." / "upscaler" / "gui"
+
+sys.path.insert(0, str(gui_dir))
+
+if __name__ == "__main__":
+    from upscaler_gui import main
+    main()
