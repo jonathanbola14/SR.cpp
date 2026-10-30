@@ -34,6 +34,10 @@ with upscaler.Context() as ctx:
     output = ctx.upscale_with_options(input_img, tiling=tiling)
 ```
 
+If a reused tile graph produces non-finite values, the affected tile is retried
+with a fresh graph. This preserves output correctness but can increase processing
+time; larger tiles reduce the number of retries needed.
+
 ### C
 ```c
 upscaler_tiling_config tiling = {

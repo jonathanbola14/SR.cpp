@@ -431,7 +431,8 @@ class UpscalerContext:
         tiling_ptr = None
         if tiling is not None:
             c_tiling = TilingConfig(tiling.tile_width, tiling.tile_height,
-                                    tiling.tile_overlap, tiling.batch_size)
+                                    tiling.tile_overlap, tiling.batch_size,
+                                    tiling.pipeline_depth)
             tiling_ptr = _ctypes.pointer(c_tiling)
 
         # Setup progress callback if provided

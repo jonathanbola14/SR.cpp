@@ -142,6 +142,8 @@ def test_ctypes_backend(model_path: str, lib_path: str = None):
             out_tiled = ctx.upscale_with_options(img, tiling=tiling)
             print(f"  Tiled output shape: {out_tiled.shape}")
             assert out_tiled.shape == (128, 128, 3)
+            assert np.isfinite(out_tiled).all(), "Tiled output contains non-finite pixels"
+            assert float(out_tiled.mean()) > 0.1, "Tiled output is unexpectedly blank"
 
             tiled_batch_uint8 = np.empty((2, *img.shape), dtype=np.uint8)
             tiled_batch_uint8[0][:] = [32, 128, 224]

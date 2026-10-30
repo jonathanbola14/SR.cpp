@@ -379,7 +379,9 @@ ggml_gallocr_alloc(allocator, graph);
 
 ## Tiling Integration
 
-For tiled processing, graph is built once, executed multiple times:
+For tiled processing, a graph is built per tile size and reused. If a reused
+graph produces non-finite output, the affected tile is retried through the
+standard fresh-graph path.
 
 ```cpp
 // Build graph for single tile
