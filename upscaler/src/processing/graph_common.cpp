@@ -278,8 +278,9 @@ bool upscaler_build_model_graph(struct upscaler_context *uctx) {
     }
 }
 
-struct ggml_cgraph *upscaler_build_model_graph_runtime(struct upscaler_context *uctx, struct ggml_context *compute_ctx, struct ggml_tensor *input_tensor, int out_H, int out_W, upscaler_scale_mode mode) {
+struct ggml_cgraph *upscaler_build_model_graph_runtime(struct upscaler_context *uctx, struct ggml_context *compute_ctx, struct ggml_tensor *input_tensor, int out_H, int out_W, upscaler_scale_mode mode, int batch_size) {
     (void)mode;
+    (void)batch_size;  // Input tensor already has batch dimension
     
     get_weight_infos().clear();
     

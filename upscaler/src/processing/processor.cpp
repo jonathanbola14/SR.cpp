@@ -298,8 +298,9 @@ static void upscaler_tile_graph_free(struct upscaler_tile_graph *tg) {
 }
 
 // Build graph for a specific tile size
+// batch_size: number of tiles to process in parallel (default 1)
 static int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_context *ctx,
-                                       int N, int src_h, int src_w, int C, int scale, upscaler_scale_mode mode) {
+                                       int N, int src_h, int src_w, int C, int scale, upscaler_scale_mode mode, int batch_size) {
     tg->src_w = src_w;
     tg->src_h = src_h;
 
@@ -315,13 +316,15 @@ static int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct up
         return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
     }
 
-    // Create input tensor
-    tg->input_tensor = ggml_new_tensor_4d(tg->compute_ctx, GGML_TYPE_F32, src_w, src_h, C, N);
+    // Create input tensor with batch dimension for tile batching
+    // ggml layout: [width, height, channels, batch]
+    int tile_batch = (batch_size > 1) ? batch_size : N;
+    tg->input_tensor = ggml_new_tensor_4d(tg->compute_ctx, GGML_TYPE_F32, src_w, src_h, C, tile_batch);
     ggml_set_name(tg->input_tensor, "input");
     ggml_set_input(tg->input_tensor);
 
     // Build graph
-    tg->graph = upscaler_build_model_graph_runtime(ctx, tg->compute_ctx, tg->input_tensor, src_h * scale, src_w * scale, mode);
+    tg->graph = upscaler_build_model_graph_runtime(ctx, tg->compute_ctx, tg->input_tensor, src_h * scale, src_w * scale, mode, tile_batch);
     if (!tg->graph) {
         return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
     }
@@ -359,17 +362,23 @@ static int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct up
 
 // Per-slot resources for async pipeline (lightweight, borrows graphs)
 struct upscaler_async_slot {
-    float *input_buffer;     // NHWC float input for this tile
+    float *input_buffer;     // NHWC float input for this tile (or batch)
     float *output_buffer;    // Model output buffer
+    float *batch_input_buffer;  // Accumulator for batched tiles
     int tile_idx;            // Current tile index being processed (-1 if free)
+    int batch_count;         // Number of tiles accumulated in current batch
+    int batch_size;          // Target batch size (from tiling config)
     bool in_flight;          // True if compute_async submitted, waiting for event
     struct upscaler_tile_graph *graph;  // Borrowed graph for this tile
 };
 
-static void upscaler_async_slot_init(struct upscaler_async_slot *slot, size_t max_tile_input_size, size_t max_tile_output_size) {
+static void upscaler_async_slot_init(struct upscaler_async_slot *slot, size_t max_tile_input_size, size_t max_tile_output_size, int batch_size) {
     slot->input_buffer = (float *)malloc(max_tile_input_size * sizeof(float));
-    slot->output_buffer = (float *)malloc(max_tile_output_size);
+    slot->output_buffer = (float *)malloc(max_tile_output_size * batch_size);
+    slot->batch_input_buffer = (float *)malloc(max_tile_input_size * batch_size * sizeof(float));
     slot->tile_idx = -1;
+    slot->batch_count = 0;
+    slot->batch_size = batch_size;
     slot->in_flight = false;
     slot->graph = NULL;
 }
@@ -379,37 +388,59 @@ static void upscaler_async_slot_free(struct upscaler_async_slot *slot) {
     slot->input_buffer = NULL;
     free(slot->output_buffer);
     slot->output_buffer = NULL;
+    free(slot->batch_input_buffer);
+    slot->batch_input_buffer = NULL;
     slot->tile_idx = -1;
+    slot->batch_count = 0;
+    slot->batch_size = 1;
     slot->in_flight = false;
     slot->graph = NULL;
 }
 
 // Submit a tile for async processing on a slot using the appropriate pre-built graph
+// For batch_size > 1, accumulates tiles and submits when batch is full
+// Returns UPSCALER_SUCCESS if tile was added to batch (not yet submitted)
+// Returns UPSCALER_SUCCESS_BATCH_READY if batch was submitted
 static int upscaler_async_slot_submit(struct upscaler_async_slot *slot, struct upscaler_context *ctx,
                                       const float *tile_input, int N, int src_h, int src_w, int C) {
-    size_t input_size = (size_t)N * src_h * src_w * C * sizeof(float);
-
+    size_t tile_input_size = (size_t)N * src_h * src_w * C * sizeof(float);
+    
+    // Convert tile input to ggml format (NHWC -> NCHW)
+    // Accumulate in batch_input_buffer
+    float *batch_ptr = slot->batch_input_buffer + slot->batch_count * (tile_input_size / sizeof(float));
+    upscaler_nhwc_to_ggml(tile_input, batch_ptr, N, src_h, src_w, C);
+    slot->batch_count++;
+    
+    // If batch not full, return success but not submitted yet
+    if (slot->batch_count < slot->batch_size) {
+        return UPSCALER_SUCCESS;
+    }
+    
+    // Batch is full, upload and submit
+    size_t batch_input_size = tile_input_size * slot->batch_size;
+    
     // Upload input
     double t0 = upscaler_profile_now_ms();
-    upscaler_nhwc_to_ggml(tile_input, slot->input_buffer, N, src_h, src_w, C);
-    ggml_backend_tensor_set(slot->graph->input_tensor, slot->input_buffer, 0, input_size);
+    ggml_backend_tensor_set(slot->graph->input_tensor, slot->batch_input_buffer, 0, batch_input_size);
     upscaler_profile_accum(&g_profile_data.input_upload_ms, t0);
-
+    
     // Submit async compute using the slot's borrowed graph
     t0 = upscaler_profile_now_ms();
     enum ggml_status status = ggml_backend_graph_compute_async(ctx->backend, slot->graph->graph);
     if (status != GGML_STATUS_SUCCESS) {
+        slot->batch_count = 0;
         return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
     }
     upscaler_profile_accum(&g_profile_data.compute_ms, t0);
-
+    
     // Record event for this submission
     if (slot->graph->event) {
         ggml_backend_event_record(slot->graph->event, ctx->backend);
     }
-
+    
     slot->in_flight = true;
-    if (upscaler_profile_enabled) g_profile_data.tile_count++;
+    slot->batch_count = 0;  // Reset for next batch
+    if (upscaler_profile_enabled) g_profile_data.tile_count += slot->batch_size;
     return UPSCALER_SUCCESS;
 }
 
@@ -426,7 +457,7 @@ static int upscaler_async_slot_wait_and_download(struct upscaler_async_slot *slo
         ggml_backend_synchronize(ctx->backend);
     }
 
-    // Download output
+    // Download output (may contain multiple tiles if batch_size > 1)
     double t0 = upscaler_profile_now_ms();
     size_t output_size = ggml_nbytes(slot->graph->output_tensor);
     ggml_backend_tensor_get(slot->graph->output_tensor, slot->output_buffer, 0, output_size);
@@ -563,7 +594,8 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
 
     for (int i = 0; i < num_unique_sizes; i++) {
         upscaler_tile_graph_init(&tile_graphs[i]);
-        int result = upscaler_tile_graph_prepare(&tile_graphs[i], ctx, N, unique_sizes[i].h, unique_sizes[i].w, C, scale, options->scale_mode);
+        int batch_size = (options->tiling && options->tiling->batch_size > 1) ? options->tiling->batch_size : 1;
+        int result = upscaler_tile_graph_prepare(&tile_graphs[i], ctx, N, unique_sizes[i].h, unique_sizes[i].w, C, scale, options->scale_mode, batch_size);
         if (result != UPSCALER_SUCCESS) {
             for (int j = 0; j <= i; j++) {
                 upscaler_tile_graph_free(&tile_graphs[j]);
@@ -585,7 +617,8 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     }
 
     for (int i = 0; i < pipeline_depth; i++) {
-        upscaler_async_slot_init(&slots[i], tile_input_count, model_output_size);
+        int batch_size = (options->tiling && options->tiling->batch_size > 1) ? options->tiling->batch_size : 1;
+        upscaler_async_slot_init(&slots[i], tile_input_count, model_output_size, batch_size);
     }
 
     // Tile processing buffers
@@ -936,7 +969,7 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
     ggml_set_input(input_tensor);
 
     struct ggml_cgraph *gf = upscaler_build_model_graph_runtime(
-        ctx, ctx->compute_ctx, input_tensor, out_H, out_W, mode);
+        ctx, ctx->compute_ctx, input_tensor, out_H, out_W, mode, 1);
     if (!gf) {
         upscaler_set_error(UPSCALER_ERROR_GRAPH_BUILD_FAILED,
                            "Failed to build graph for the loaded model");
@@ -1121,7 +1154,7 @@ int upscaler_process_with_options(struct upscaler_context *ctx, const void *inpu
 
     struct ggml_cgraph *gf = upscaler_build_model_graph_runtime(
         ctx, ctx->compute_ctx, input_tensor, out_H, out_W,
-        options->scale_mode);
+        options->scale_mode, 1);
     if (!gf) {
         free(float_input);
         free(ggml_input);
@@ -1294,7 +1327,7 @@ int upscaler_process_async(struct upscaler_context *ctx, const float *input, int
     ggml_set_input(input_tensor);
 
     struct ggml_cgraph *gf = upscaler_build_model_graph_runtime(
-        ctx, ctx->compute_ctx, input_tensor, out_H, out_W, mode);
+        ctx, ctx->compute_ctx, input_tensor, out_H, out_W, mode, 1);
     if (!gf) {
         upscaler_set_error(UPSCALER_ERROR_GRAPH_BUILD_FAILED,
                            "Failed to build graph for the loaded model");

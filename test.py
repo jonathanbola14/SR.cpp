@@ -26,6 +26,8 @@ with upscaler.Context() as ctx:
         tile_width=tile_size,
         tile_height=tile_size,
         tile_overlap=16,
+        pipeline_depth=4,
+        batch_size=2
     )
     
     def progress(p):
