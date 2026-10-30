@@ -1,0 +1,52 @@
+from readline import backend
+
+import numpy as np
+import PIL
+import PIL.Image
+
+import upscaler.py_upscaler as upscaler
+from upscaler.py_upscaler.ctypes_bindings.exceptions import UpscalerError
+
+with upscaler.Context() as ctx:
+    
+    pil = PIL.Image
+    
+    print(f"backend type: {upscaler.backend_type_name}")
+    ctx.load_model("models/4x-UltraSharpV2.gguf", upscaler.BackendType.VULKAN, 0)
+    
+    file = pil.open("assets/foto.jpg")
+    
+    img = np.array(file, np.float32)
+    
+    print(img.dtype)
+    
+    tiling = upscaler.TilingConfig(
+        tile_width=64,
+        tile_height=64,
+        tile_overlap=16,
+        batch_size=2
+    )
+
+    
+    def progress(p):
+        print(f"\rProgress: {p*100:.1f}%", end="", flush=True)
+        return True
+    
+    backend_cfg = upscaler.BackendConfig()
+    processing_cfg = upscaler.ProcessingConfig(input_dtype=upscaler.DataType.FLOAT32, output_dtype=upscaler.DataType.UINT8)
+    performance_cfg = upscaler.PerformanceConfig(12)
+    
+    config = upscaler.UpscalerConfig(backend_cfg, processing_cfg, performance_cfg)
+    
+    ctx.from_config(config)
+    
+    try:
+        output = ctx.upscale_with_options(
+                img,
+                tiling=tiling,
+                progress_callback=progress
+            )
+    except UpscalerError as e:
+        print(f"Cancelado: {e}")
+    
+    pil.fromarray(output).save("assets/foto_upscaled.png")

@@ -1,13 +1,53 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = [
+    "setuptools>=61.0",
+    "wheel>=0.37",
+    "pybind11>=2.10",
+    "numpy>=1.21",
+    "cmake>=3.14",
+    "scikit-build-core>=0.5.0; sys_platform != 'win32'",
+]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "upscaler"
-version = "0.1.0"
-description = "Python bindings for upscaler library"
-readme = "upscaler/py_upscaler/README.md"
+version = "0.2.0"
+description = "Python bindings for upscaler library - High-quality image upscaling with multiple backends"
+readme = "README.md"
 requires-python = ">=3.8"
+license = {text = "MIT"}
+authors = [
+    {name = "Jonathan", email = "jonathan@example.com"},
+]
+maintainers = [
+    {name = "Jonathan", email = "jonathan@example.com"},
+]
+keywords = [
+    "upscaling",
+    "super-resolution",
+    "image-processing",
+    "vulkan",
+    "cuda",
+    "ggml",
+    "realesrgan",
+    "esrgan",
+    "waifu2x",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: C++",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "numpy>=1.21",
 ]
@@ -15,8 +55,16 @@ optional-dependencies = {
     "web": ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6"],
     "gui": ["pillow>=9.0"],
     "pybind11": ["pybind11>=2.10"],
-    "dev": ["pytest", "black", "mypy"],
+    "dev": ["pytest", "black", "mypy", "pytest-cov"],
+    "all": ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6", "pillow>=9.0", "pybind11>=2.10"],
 }
+dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/jonathan/upscaler-lib"
+Repository = "https://github.com/jonathan/upscaler-lib"
+Issues = "https://github.com/jonathan/upscaler-lib/issues"
+Documentation = "https://github.com/jonathan/upscaler-lib/blob/main/README.md"
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -24,3 +72,70 @@ include = ["py_upscaler*"]
 
 [tool.setuptools.package-dir]
 py_upscaler = "upscaler/py_upscaler"
+
+[tool.setuptools.package-data]
+"*" = ["*.pyi", "*.so", "*.dylib", "*.dll", "*.pyd"]
+
+[tool.setuptools.cmake]
+# Use CMake for building the C++ extension
+build-dir = "build"
+install-dir = "upscaler/py_upscaler"
+cmake-args = [
+    "-DBUILD_PYTHON=ON",
+    "-DUPSCALER_VULKAN=ON",
+    "-DUPSCALER_CUDA=OFF",
+    "-DUPSCALER_METAL=OFF",
+    "-DUPSCALER_OPENCL=OFF",
+    "-DUPSCALER_SYCL=OFF",
+]
+
+# Platform-specific configuration
+[tool.setuptools.platforms]
+linux = ["manylinux2014_x86_64", "manylinux2014_aarch64"]
+macos = ["macosx_11_0_arm64", "macosx_10_15_x86_64"]
+windows = ["win_amd64"]
+
+[tool.pytest.ini_options]
+testpaths = ["upscaler/py_upscaler"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"
+
+[tool.black]
+line-length = 100
+target-version = ['py38']
+include = '\.py$'
+exclude = '''
+/(
+    \.git
+  | \.hg
+  | \.mypy_cache
+  | \.tox
+  | \.venv
+  | _build
+  | buck-out
+  | build
+  | dist
+)/
+'''
+
+[tool.mypy]
+python_version = "3.8"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+ignore_missing_imports = true
+namespace_packages = true
+
+[tool.coverage.run]
+source = ["upscaler/py_upscaler"]
+omit = ["*/test_*.py", "*/__main__.py"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]

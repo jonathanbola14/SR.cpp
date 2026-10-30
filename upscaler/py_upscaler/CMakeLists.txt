@@ -5,21 +5,22 @@ project(upscaler-python LANGUAGES CXX)
 find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
 find_package(pybind11 REQUIRED)
 
-# Include directories
-include_directories(${CMAKE_SOURCE_DIR}/../../ggml/include ${CMAKE_SOURCE_DIR}/../include ${Python3_INCLUDE_DIRS})
+# Add pybind11 subdirectory which builds the _upscaler module
+add_subdirectory(pybind11)
 
-# Pybind11 module
-pybind11_add_module(_upscaler upscaler_pybind.cpp)
-
-# Link libraries
-target_link_libraries(_upscaler PRIVATE upscaler_shared ggml)
-
-# Set output directory to python package
-set_target_properties(_upscaler PROPERTIES
-    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/../py_upscaler
-    PREFIX ""
-    SUFFIX "${PYTHON_MODULE_EXTENSION}"
+# Also install the Python package files
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/
+    DESTINATION ${Python3_SITEARCH}/py_upscaler
+    FILES_MATCHING PATTERN "*.py"
+    PATTERN "__pycache__" EXCLUDE
+    PATTERN "*.pyc" EXCLUDE
 )
 
-# Install
-install(TARGETS _upscaler LIBRARY DESTINATION ${Python3_SITEARCH}/py_upscaler)
+# Create a test target
+if(BUILD_TESTS)
+    add_custom_target(test_python_bindings
+        COMMAND ${Python3_EXECUTABLE} -m pytest ${CMAKE_CURRENT_SOURCE_DIR}/test_upscaler.py -v
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/../py_upscaler
+        COMMENT "Running Python binding tests"
+    )
+endif()

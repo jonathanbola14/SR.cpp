@@ -1,0 +1,74 @@
+#pragma once
+
+#include "upscaler_internal.h"
+#include <ggml.h>
+#include <cstdint>
+#include <vector>
+
+// Weight tensor creation helpers (shared across all graph builders)
+struct WeightInfo {
+    struct ggml_tensor *dst_tensor;
+    struct ggml_tensor *src_tensor;
+    bool legacy_transposed;
+    std::vector<uint8_t> constant_data;
+};
+
+extern std::vector<WeightInfo> g_weight_infos;
+
+struct ggml_tensor *create_weight_tensor(struct upscaler_context *uctx, struct ggml_context *compute_ctx, const char *name);
+struct ggml_tensor *create_bias_tensor(struct upscaler_context *uctx, struct ggml_context *compute_ctx, const char *name);
+struct ggml_tensor *create_prelu_tensor(struct upscaler_context *uctx, struct ggml_context *compute_ctx, const char *name, int64_t channels);
+struct ggml_tensor *apply_prelu(struct ggml_context *ctx, struct ggml_tensor *input, struct ggml_tensor *weight);
+
+// Architecture-specific graph builders (runtime, weights not loaded yet)
+struct ggml_cgraph *build_srvgg_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_realesrgan_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_esrgan_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_waifu2x_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_swinir_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_hat_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_rcan_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_srcnn_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_basicvsr_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_iconvsr_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_swin2sr_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_dat_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
+struct ggml_cgraph *build_custom_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);

@@ -1,237 +1,326 @@
-# Python Bindings for upscaler
+# upscaler - Python Bindings
 
-This directory contains Python bindings for the upscaler library with two backend options:
+High-quality image upscaling with multiple backends (Vulkan, CUDA, Metal, CPU) using GGUF models.
 
-## Backends
+## Features
 
-### 1. ctypes Backend (Default, Recommended)
-- **No compilation required** - works out of the box
-- **Cross-Python version compatible** - works with any Python 3.x
-- **Pure Python** - uses `ctypes` to load the shared library
-- File: `upscaler_ctypes.py`
-
-### 2. pybind11 Backend (Optional, Faster)
-- **Requires compilation** - needs pybind11 and Python development headers
-- **Faster** - direct C++ integration, no ctypes overhead
-- **Python version specific** - must be compiled for your Python version
-- File: `upscaler_pybind.cpp` → `_upscaler.cpython-XX.so`
-
-The package automatically detects and uses the best available backend.
+- **Multiple Backends**: Vulkan, CUDA, Metal, OpenCL, SYCL, CPU
+- **GGUF Model Support**: Load models from `.gguf` files or memory buffers
+- **Flexible Input/Output**: NumPy arrays, PIL Images, file paths
+- **Data Type Support**: float32, float16, uint8 with automatic conversion
+- **Tiling**: Process arbitrarily large images by splitting into tiles
+- **Progress Callbacks**: Monitor upscaling progress with cancellation support
+- **Async Processing**: Non-blocking upscale operations
+- **Comprehensive Model Info**: Architecture, author, parameters, model size
+- **Device Enumeration**: List and select compute devices
+- **Type Hints**: Full `.pyi` stubs for IDE support
 
 ## Installation
 
-### From Source (with ctypes backend only)
+### From Source
+
 ```bash
-# Build the C++ library
+# Clone the repository
+git clone https://github.com/jonathan/upscaler-lib.git
+cd upscaler-lib
+
+# Build with Vulkan backend (default)
 mkdir build && cd build
-cmake .. -DBUILD_EXAMPLES=ON
-cmake --build . --config Release -j$(nproc)
+cmake .. -DBUILD_PYTHON=ON -DUPSCALER_VULKAN=ON
+cmake --build . -j$(nproc)
 
-# Generate test model and image
-./upscaler/examples/create_test_model test_model.gguf
-./upscaler/examples/create_test_image test_input.ppm 64 64
-
-# Test ctypes backend
+# Install Python package
 cd ..
-python3 -m py_upscaler.test_upscaler
+pip install -e .
 ```
 
-### With pybind11 Backend
+### With Optional Dependencies
+
 ```bash
-# Install pybind11 and Python development headers
-pip install pybind11
-# On Arch: sudo pacman -S python pybind11
-# On Ubuntu: sudo apt install python3-dev pybind11-dev
+# For web API
+pip install -e ".[web]"
 
-# Build with Python bindings
-mkdir build && cd build
-cmake .. -DBUILD_PYTHON=ON -DBUILD_EXAMPLES=ON
-cmake --build . --config Release -j$(nproc)
+# For GUI/PIL support
+pip install -e ".[gui]"
 
-# Copy the compiled module to source directory
-cp py_upscaler/_upscaler.cpython-*.so ../upscaler/py_upscaler/
+# For development
+pip install -e ".[dev]"
 
-# Test
-cd ..
-python3 -m py_upscaler.test_upscaler
+# All features
+pip install -e ".[all]"
 ```
 
-## Usage
+### Pre-built Wheels (Coming Soon)
 
-### Basic Usage (Unified API)
+```bash
+pip install upscaler
+```
+
+## Quick Start
+
 ```python
-import sys
-sys.path.insert(0, "path/to/upscaler-lib/upscaler")
 import py_upscaler as upscaler
 import numpy as np
 
-# Using context manager (recommended)
+# Load model and upscale
 with upscaler.Context() as ctx:
-    ctx.load_model("model.gguf")
-    print(f"Model: {ctx.model_type_name if hasattr(ctx, 'model_type_name') else ctx.get_model_type()}")
-    print(f"Scale: {ctx.scale_factor if hasattr(ctx, 'scale_factor') else ctx.get_scale_factor()}x")
+    ctx.load_model("model.gguf", backend=upscaler.BackendType.VULKAN)
+    print(f"Model: {ctx.get_model_info().to_dict()}")
 
     # Input: (H, W, C) or (N, H, W, C) float32 [0, 1]
     input_img = np.random.rand(256, 256, 3).astype(np.float32)
-    output_img = ctx.upscale(input_img)  # Returns (1024, 1024, 3) for 4x model
+    output_img = ctx.upscale(input_img)  # Returns upscaled array
 
 # One-shot function
 output_img = upscaler.upscale_image("model.gguf", input_img)
 ```
 
-### ctypes Backend Direct Usage
-```python
-from py_upscaler.upscaler_ctypes import UpscalerContext, ScaleMode
-
-with UpscalerContext() as ctx:
-    ctx.load_model("model.gguf")
-    
-    # Access properties
-    print(f"Model type: {ctx.model_type_name}")
-    print(f"Scale factor: {ctx.scale_factor}x")
-    print(f"Input channels: {ctx.input_channels}")
-    print(f"Output channels: {ctx.output_channels}")
-    
-    # Upscale with different modes
-    img = np.random.rand(64, 64, 3).astype(np.float32)
-    
-    # Default (uses model's scale factor, bicubic)
-    out = ctx.upscale(img)
-    
-    # Explicit output size with specific mode
-    out = ctx.upscale(img, scale_mode=ScaleMode.BILINEAR, out_shape=(200, 200))
-    
-    # Batch processing
-    batch = np.stack([img] * 4, axis=0)  # (4, 64, 64, 3)
-    out_batch = ctx.upscale(batch)  # (4, 128, 128, 3)
-```
-
-### pybind11 Backend Direct Usage
-```python
-from py_upscaler._upscaler import Context, ScaleMode, ModelType
-
-with Context() as ctx:
-    ctx.load_model("model.gguf")
-    
-    print(f"Model type: {ctx.get_model_type()}")
-    print(f"Scale factor: {ctx.get_scale_factor()}")
-    
-    img = np.random.rand(64, 64, 3).astype(np.float32)
-    out = ctx.upscale(img, mode=ScaleMode.BICUBIC)
-```
-
 ## API Reference
 
-### Context (Unified)
-| Method | Description |
-|--------|-------------|
-| `load_model(path)` | Load GGUF model from file |
-| `load_model_from_buffer(bytes)` | Load model from bytes |
-| `upscale(image, mode=BICUBIC, out_shape=None)` | Upscale image |
-| `get_model_type()` | Get model type enum |
-| `get_scale_factor()` | Get scale factor (int) |
-| `get_input_channels()` | Get input channels |
-| `get_output_channels()` | Get output channels |
-| `print_info()` | Print model info to stdout |
-| `close()` | Free resources |
-
-### Properties (ctypes backend)
-| Property | Description |
-|----------|-------------|
-| `model_type` | Model type as int |
-| `model_type_name` | Model type as string |
-| `scale_factor` | Scale factor |
-| `input_channels` | Input channels |
-| `output_channels` | Output channels |
-
-### Enums
-```python
-# ModelType
-ModelType.UNKNOWN
-ModelType.REALESRGAN
-ModelType.ESRGAN
-ModelType.WAIFU2X
-ModelType.SWINIR
-ModelType.CUSTOM
-
-# ScaleMode
-ScaleMode.NEAREST
-ScaleMode.BILINEAR
-ScaleMode.BICUBIC
-```
-
-## Image Format
-
-- **Input**: NumPy array, shape `(H, W, C)` or `(N, H, W, C)`
-- **Dtype**: `float32` (required)
-- **Range**: `[0.0, 1.0]` (normalized)
-- **Layout**: NHWC (channels last)
-- **Output**: Same format as input (squeezed if input was 3D)
-
-## Example: Loading and Upscaling a PPM Image
+### Context Manager (Recommended)
 
 ```python
-import py_upscaler as upscaler
-import numpy as np
-
-def load_ppm(path):
-    with open(path, "rb") as f:
-        magic = f.readline().strip()
-        assert magic == b"P6"
-        line = f.readline()
-        while line.startswith(b"#"):
-            line = f.readline()
-        w, h = map(int, line.split())
-        maxval = int(f.readline().strip())
-        data = np.frombuffer(f.read(), dtype=np.uint8)
-        return data.reshape(h, w, 3).astype(np.float32) / 255.0
-
-def save_ppm(path, img):
-    h, w, c = img.shape
-    with open(path, "wb") as f:
-        f.write(f"P6\n{w} {h}\n255\n".encode())
-        data = (np.clip(img, 0, 1) * 255).astype(np.uint8)
-        f.write(data.tobytes())
-
-# Load image
-img = load_ppm("input.ppm")
-
-# Upscale
 with upscaler.Context() as ctx:
-    ctx.load_model("realesrgan_x4.gguf")
-    out = ctx.upscale(img)
+    ctx.load_model("model.gguf")
 
-# Save result
-save_ppm("output.ppm", out)
+    # Basic upscale
+    output = ctx.upscale(input_img)
+
+    # With explicit output size
+    output = ctx.upscale(input_img, out_shape=(512, 512))
+
+    # Different scale modes
+    output = ctx.upscale(input_img, scale_mode=upscaler.ScaleMode.BILINEAR)
+
+    # Batch processing
+    batch = np.stack([img1, img2, img3], axis=0)  # (3, H, W, C)
+    output = ctx.upscale(batch)  # (3, H*scale, W*scale, C)
 ```
 
-## Troubleshooting
+### Advanced Options
 
-### Library not found
+```python
+from py_upscaler import TilingConfig, ProcessOptions, DataType
+
+# Tiling for large images (prevents OOM)
+tiling = TilingConfig(tile_width=512, tile_height=512, tile_overlap=32)
+output = ctx.upscale_with_options(input_img, tiling=tiling)
+
+# Progress callback with cancellation
+def progress(p: float) -> bool:
+    print(f"Progress: {p*100:.1f}%")
+    return True  # Return False to cancel
+
+output = ctx.upscale_with_options(input_img, progress_callback=progress)
+
+# uint8 input/output (auto-scales 0-255 <-> 0-1)
+img_uint8 = (input_img * 255).astype(np.uint8)
+output_uint8 = ctx.upscale_with_options(
+    img_uint8,
+    input_dtype=DataType.UINT8,
+    output_dtype=DataType.UINT8
+)
+
+# float16 for memory efficiency
+output_fp16 = ctx.upscale_with_options(
+    input_img,
+    output_dtype=DataType.FLOAT16
+)
 ```
-UpscalerError: Could not find upscaler library
+
+### Async Processing
+
+```python
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf")
+
+    # Start async operation
+    future = ctx.upscale_async(input_img)
+
+    # Do other work...
+    do_other_work()
+
+    # Wait for result
+    output = ctx.wait()
+
+    # Or cancel if needed
+    ctx.cancel()
 ```
-Solution: Ensure `libupscaler.so` is in your library path:
+
+### Device Management
+
+```python
+# List available devices
+devices = upscaler.Context.enumerate_devices(upscaler.BackendType.VULKAN)
+for dev in devices:
+    print(f"Device {dev['device_id']}: {dev['name']} ({dev['memory_free']}/{dev['memory_total']} bytes)")
+
+# Use specific device
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf", backend=upscaler.BackendType.VULKAN, device_id=0)
+```
+
+### Model Information
+
+```python
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf")
+
+    info = ctx.get_model_info()
+    print(f"Type: {info.model_type_name}")
+    print(f"Scale: {info.scale_factor}x")
+    print(f"Architecture: {info.architecture}")
+    print(f"Author: {info.author}")
+    print(f"Parameters: {info.parameter_count:,}")
+    print(f"Size: {info.model_size_mb:.1f} MB")
+```
+
+### One-Shot Functions
+
+```python
+# Simple upscale
+output = upscaler.upscale_image("model.gguf", input_img)
+
+# With options
+output = upscaler.upscale_image_with_options(
+    "model.gguf",
+    input_img,
+    options=ProcessOptions(
+        scale_mode=ScaleMode.BICUBIC,
+        tiling=TilingConfig(tile_width=512, tile_height=512),
+        progress_callback=progress_callback
+    )
+)
+
+# From file to file (requires Pillow)
+upscaler.upscale_file("model.gguf", "input.png", "output.png")
+```
+
+### Thread Control
+
+```python
+# Set CPU thread count
+upscaler.set_num_threads(8)
+print(f"Threads: {upscaler.get_num_threads()}")
+```
+
+### Logging
+
+```python
+# Set log level: 0=none, 1=error, 2=warn, 3=info, 4=debug
+upscaler.set_log_level(3)
+```
+
+## Supported Models
+
+The library auto-detects model type from GGUF metadata:
+
+- **Real-ESRGAN** (4x)
+- **ESRGAN** (4x)
+- **Waifu2x** (2x)
+- **SwinIR** (4x)
+- **Custom** models with `upscaler.scale_factor` metadata
+
+## Backend Selection
+
+```python
+# Auto-detect best available
+backend = upscaler.BackendType.AUTO
+
+# Specific backends
+backend = upscaler.BackendType.VULKAN   # Cross-platform GPU
+backend = upscaler.BackendType.CUDA     # NVIDIA GPU
+backend = upscaler.BackendType.METAL    # Apple Silicon
+backend = upscaler.BackendType.CPU      # CPU fallback
+```
+
+Vulkan FP16 is disabled by default to avoid precision differences observed on
+some devices. Set `UPSCALER_VULKAN_FP16=1` before the library first initializes
+its backends to opt into FP16 performance. The ggml Vulkan setting is
+process-wide because it is read during device and pipeline initialization. An
+explicitly set `GGML_VK_DISABLE_F16` takes precedence over this default.
+
+## Requirements
+
+- Python 3.8+
+- NumPy 1.21+
+- C++17 compiler
+- CMake 3.14+
+- Vulkan SDK (for Vulkan backend)
+- CUDA Toolkit (for CUDA backend)
+- Xcode Command Line Tools (for Metal backend)
+
+Optional:
+- Pillow (for PIL Image support)
+- pybind11 (for faster bindings)
+
+## Building from Source
+
+### Linux
+
 ```bash
-export LD_LIBRARY_PATH=/path/to/build/upscaler:$LD_LIBRARY_PATH
+# Install dependencies
+sudo apt-get install libvulkan-dev cmake build-essential python3-dev
+
+# Build
+mkdir build && cd build
+cmake .. -DBUILD_PYTHON=ON -DUPSCALER_VULKAN=ON
+cmake --build . -j$(nproc)
 ```
 
-### pybind11 module not loading
-```
-ImportError: undefined symbol: _PyThreadState_UncheckedGet
-```
-This means the module was compiled for a different Python version. Rebuild with matching Python version or use ctypes backend.
+### macOS
 
-### Model loading fails
-```
-UpscalerError: Failed to load model
-```
-Check that the GGUF file is valid and contains the required metadata keys.
-
-## Building for Distribution
-
-To create a wheel package:
 ```bash
-pip install build
-python -m build --wheel
+# Install dependencies
+brew install vulkan-headers vulkan-loader cmake python3
+
+# Build
+mkdir build && cd build
+cmake .. -DBUILD_PYTHON=ON -DUPSCALER_METAL=ON -DUPSCALER_VULKAN=ON
+cmake --build . -j$(sysctl -n hw.ncpu)
 ```
+
+### Windows
+
+```bash
+# Install Visual Studio 2022, Vulkan SDK, CMake, Python
+
+# Build
+mkdir build && cd build
+cmake .. -DBUILD_PYTHON=ON -DUPSCALER_VULKAN=ON -G "Visual Studio 17 2022" -A x64
+cmake --build . --config Release
+```
+
+## Testing
+
+```bash
+# Run tests
+cd build
+./upscaler/tests/test_api
+
+# Python tests
+cd ../upscaler/py_upscaler
+python3 test_upscaler.py
+```
+
+## Architecture
+
+```
+upscaler-lib/
+├── upscaler/
+│   ├── include/upscaler.h      # C API header
+│   ├── src/upscaler.cpp        # C++ implementation
+│   ├── py_upscaler/            # Python bindings
+│   │   ├── __init__.py         # Unified API
+│   │   ├── upscaler_ctypes.py  # ctypes fallback
+│   │   ├── upscaler_pybind.cpp # pybind11 bindings
+│   │   ├── _upscaler.pyi       # Type stubs
+│   │   └── test_upscaler.py    # Tests
+│   ├── examples/               # C++ examples
+│   └── tests/                  # C++ tests
+└── ggml/                       # ggml subdirectory (built-in)
+```
+
+## License
+
+MIT License - see LICENSE file for details.

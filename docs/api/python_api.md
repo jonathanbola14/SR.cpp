@@ -1,0 +1,733 @@
+# Python API Reference
+
+Complete reference for `py_upscaler` Python bindings.
+
+---
+
+## Installation
+
+```bash
+# From source (after building)
+pip install -e .
+
+# Or install built package
+pip install upscaler-lib
+```
+
+---
+
+## Import
+
+```python
+import py_upscaler as upscaler
+import numpy as np
+from PIL import Image
+
+# Check backend
+print(upscaler.__backend__)  # "pybind11" or "ctypes"
+print(upscaler.version())    # "0.2.0"
+```
+
+---
+
+## Enums
+
+### ModelType
+```python
+upscaler.ModelType.UNKNOWN       # 0
+upscaler.ModelType.REALESRGAN    # 1
+upscaler.ModelType.ESRGAN        # 2
+upscaler.ModelType.WAIFU2X       # 3
+upscaler.ModelType.SWINIR        # 4
+upscaler.ModelType.CUSTOM        # 100
+
+# Get name
+upscaler.model_type_name(upscaler.ModelType.REALESRGAN)  # "REALESRGAN"
+```
+
+### ScaleMode
+```python
+upscaler.ScaleMode.NEAREST   # 0
+upscaler.ScaleMode.BILINEAR  # 1
+upscaler.ScaleMode.BICUBIC   # 2
+```
+
+### BackendType
+```python
+upscaler.BackendType.AUTO    # 0 - Auto-detect
+upscaler.BackendType.CPU     # 1
+upscaler.BackendType.CUDA    # 2
+upscaler.BackendType.VULKAN  # 3
+upscaler.BackendType.METAL   # 4
+upscaler.BackendType.OPENCL  # 5
+upscaler.BackendType.SYCL    # 6
+```
+
+### DataType
+```python
+upscaler.DataType.FLOAT32   # 0
+upscaler.DataType.FLOAT16   # 1
+upscaler.DataType.UINT8     # 2
+```
+
+### ErrorCode
+```python
+upscaler.ErrorCode.SUCCESS                    # 0
+upscaler.ErrorCode.NULL_POINTER               # -1
+upscaler.ErrorCode.INVALID_ARGUMENT           # -2
+upscaler.ErrorCode.MODEL_LOAD_FAILED          # -3
+upscaler.ErrorCode.BACKEND_INIT_FAILED        # -4
+upscaler.ErrorCode.GRAPH_BUILD_FAILED         # -5
+upscaler.ErrorCode.GRAPH_COMPUTE_FAILED       # -6
+upscaler.ErrorCode.MEMORY_ALLOCATION_FAILED   # -7
+upscaler.ErrorCode.UNSUPPORTED_OPERATION      # -8
+upscaler.ErrorCode.NOT_INITIALIZED            # -9
+upscaler.ErrorCode.CHANNEL_MISMATCH           # -10
+upscaler.ErrorCode.DIMENSION_MISMATCH         # -11
+upscaler.ErrorCode.TILE_PROCESSING_FAILED     # -12
+upscaler.ErrorCode.PROGRESS_CANCELLED         # -13
+upscaler.ErrorCode.UNKNOWN                    # -100
+```
+
+---
+
+## Core Classes
+
+### Context
+
+Main interface for model loading and image processing.
+
+```python
+class Context:
+    def __init__(self):
+        """Create uninitialized context."""
+    
+    def __enter__(self):
+        return self
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+    
+    def load_model(self, model_path: str, 
+                   backend: BackendType = BackendType.AUTO,
+                   device_id: int = -1) -> None:
+        """Load model from file."""
+    
+    def load_model_from_buffer(self, data: bytes,
+                               backend: BackendType = BackendType.AUTO,
+                               device_id: int = -1) -> None:
+        """Load model from memory buffer."""
+    
+    def get_model_type(self) -> ModelType:
+        """Get model architecture type."""
+    
+    def get_scale_factor(self) -> int:
+        """Get upscale factor (2, 4, etc.)."""
+    
+    def get_input_channels(self) -> int:
+        """Get input channel count."""
+    
+    def get_output_channels(self) -> int:
+        """Get output channel count."""
+    
+    def get_backend_name(self) -> str:
+        """Get human-readable backend name."""
+    
+    def get_backend_type(self) -> BackendType:
+        """Get backend type enum."""
+    
+    def get_device_id(self) -> int:
+        """Get device index."""
+    
+    def get_model_info(self) -> ModelInfo:
+        """Get detailed model metadata."""
+    
+    def upscale(self, input_img: np.ndarray,
+                input_dtype: DataType = DataType.FLOAT32,
+                output_dtype: DataType = DataType.FLOAT32) -> np.ndarray:
+        """Basic upscale with dtype conversion."""
+    
+    def upscale_with_options(self, input_img: np.ndarray,
+                             tiling: Optional[TilingConfig] = None,
+                             scale_mode: ScaleMode = ScaleMode.BICUBIC,
+                             input_dtype: DataType = DataType.FLOAT32,
+                             output_dtype: DataType = DataType.FLOAT32,
+                             progress_callback: Optional[Callable[[float], bool]] = None
+                             ) -> np.ndarray:
+        """Advanced upscale with full options."""
+    
+    def upscale_async(self, input_img: np.ndarray,
+                      scale_mode: ScaleMode = ScaleMode.BICUBIC) -> None:
+        """Start async upscale."""
+    
+    def upscale_async_with_options(self, input_img: np.ndarray,
+                                    tiling: Optional[TilingConfig] = None,
+                                    scale_mode: ScaleMode = ScaleMode.BICUBIC,
+                                    input_dtype: DataType = DataType.FLOAT32,
+                                    output_dtype: DataType = DataType.FLOAT32,
+                                    progress_callback: Optional[Callable[[float], bool]] = None
+                                    ) -> None:
+        """Start async upscale with options."""
+    
+    def wait(self) -> np.ndarray:
+        """Wait for async operation and return result."""
+    
+    def cancel(self) -> None:
+        """Cancel ongoing async operation."""
+    
+    def print_info(self) -> None:
+        """Print model info to stdout."""
+    
+    def close(self) -> None:
+        """Release resources."""
+    
+    @staticmethod
+    def enumerate_devices(backend_type: BackendType) -> List[DeviceInfo]:
+        """List available devices for backend."""
+    
+    @staticmethod
+    def get_default_device(backend_type: BackendType) -> int:
+        """Get default device ID."""
+    
+    @staticmethod
+    def set_num_threads(num_threads: int) -> None:
+        """Set CPU thread count (global)."""
+    
+    @staticmethod
+    def get_num_threads() -> int:
+        """Get CPU thread count."""
+    
+    @staticmethod
+    def set_log_level(level: int) -> None:
+        """Set log level: 0=none, 1=error, 2=warn, 3=info, 4=debug."""
+```
+
+---
+
+## Config Classes
+
+### TilingConfig
+```python
+class TilingConfig:
+    def __init__(self, 
+                 tile_width: int = 512,
+                 tile_height: int = 512,
+                 tile_overlap: int = 32,
+                 batch_size: int = 1):
+        """
+        tile_width:  Width of each tile (pixels)
+        tile_height: Height of each tile (pixels)
+        tile_overlap: Overlap between tiles (prevents seams)
+        batch_size:  Tiles processed in parallel (GPU memory permitting)
+        """
+```
+
+### ProcessOptions
+```python
+class ProcessOptions:
+    def __init__(self,
+                 scale_mode: ScaleMode = ScaleMode.BICUBIC,
+                 input_dtype: DataType = DataType.FLOAT32,
+                 output_dtype: DataType = DataType.FLOAT32,
+                 tiling: Optional[TilingConfig] = None,
+                 progress_callback: Optional[Callable[[float], bool]] = None):
+        """
+        progress_callback: Function(progress: float) -> bool
+                          Return False to cancel, True to continue
+        """
+```
+
+---
+
+## Data Classes
+
+### ModelInfo
+```python
+@dataclass
+class ModelInfo:
+    model_type: ModelType
+    scale_factor: int
+    input_channels: int
+    output_channels: int
+    architecture: str
+    author: str
+    description: str
+    version: str
+    parameter_count: int
+    model_size_bytes: int
+```
+
+### DeviceInfo
+```python
+@dataclass
+class DeviceInfo:
+    device_id: int
+    name: str
+    description: str
+    memory_free: int
+    memory_total: int
+    backend_type: BackendType
+    backend_name: str  # Human-readable
+```
+
+---
+
+## Convenience Functions
+
+### `upscale_image`
+```python
+def upscale_image(model_path: str, input_img: np.ndarray,
+                  backend: BackendType = BackendType.AUTO,
+                  device_id: int = -1) -> np.ndarray:
+    """
+    One-shot upscale: load model, process, return result.
+    Creates temporary context internally.
+    """
+```
+
+### `upscale_image_with_options`
+```python
+def upscale_image_with_options(model_path: str, input_img: np.ndarray,
+                               options: ProcessOptions,
+                               backend: BackendType = BackendType.AUTO,
+                               device_id: int = -1) -> np.ndarray:
+    """One-shot upscale with full options."""
+```
+
+### `upscale_file` (requires Pillow)
+```python
+def upscale_file(model_path: str, input_path: str, output_path: str,
+                 backend: BackendType = BackendType.AUTO,
+                 device_id: int = -1,
+                 **kwargs) -> None:
+    """
+    Load image file, upscale, save to file.
+    kwargs passed to ProcessOptions (tiling, scale_mode, etc.)
+    """
+```
+
+---
+
+## Utility Functions
+
+```python
+# Threading
+upscaler.set_num_threads(8)
+upscaler.get_num_threads()  # -> int
+
+# Logging
+upscaler.set_log_level(3)  # 0=none, 1=error, 2=warn, 3=info, 4=debug
+
+# Version
+upscaler.version()       # -> "0.2.0"
+upscaler.version_info()  # -> {"major": 0, "minor": 2, "patch": 0}
+
+# String helpers
+upscaler.model_type_name(ModelType.REALESRGAN)     # -> "REALESRGAN"
+upscaler.backend_type_name(BackendType.VULKAN)     # -> "VULKAN"
+upscaler.scale_mode_name(ScaleMode.BICUBIC)        # -> "BICUBIC"
+upscaler.dtype_name(DataType.FLOAT32)              # -> "FLOAT32"
+upscaler.error_code_name(ErrorCode.MODEL_LOAD_FAILED)  # -> "MODEL_LOAD_FAILED"
+```
+
+---
+
+## Exceptions
+
+### UpscalerError
+```python
+class UpscalerError(Exception):
+    def __init__(self, message: str, code: ErrorCode = ErrorCode.UNKNOWN):
+        self.message = message
+        self.code = code
+    
+    def __str__(self):
+        return f"{self.message} (code: {self.code.name})"
+```
+
+---
+
+## Usage Patterns
+
+### Basic Usage (Recommended)
+```python
+import py_upscaler as upscaler
+import numpy as np
+from PIL import Image
+
+# Load image
+img = np.array(Image.open("input.png")).astype(np.float32) / 255.0
+
+# Process with context manager
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf", backend=upscaler.BackendType.AUTO)
+    
+    print(f"Model: {ctx.get_model_type()}, Scale: {ctx.get_scale_factor()}x")
+    print(f"Backend: {ctx.get_backend_name()}")
+    
+    # Simple upscale
+    output = ctx.upscale(img)
+    
+    # Save
+    Image.fromarray((output * 255).clip(0, 255).astype(np.uint8)).save("output.png")
+```
+
+### Advanced: Tiling Large Images
+```python
+with upscaler.Context() as ctx:
+    ctx.load_model("realesrgan-x4.gguf")
+    
+    # Large image (e.g., 4K)
+    large_img = np.random.rand(2160, 3840, 3).astype(np.float32)
+    
+    tiling = upscaler.TilingConfig(
+        tile_width=512,
+        tile_height=512,
+        tile_overlap=32,
+        batch_size=1
+    )
+    
+    def progress(p):
+        print(f"\rProgress: {p*100:.1f}%", end="", flush=True)
+        return True
+    
+    output = ctx.upscale_with_options(
+        large_img,
+        tiling=tiling,
+        progress_callback=progress
+    )
+    print()  # Newline after progress
+```
+
+### Advanced: Async Processing
+```python
+import threading
+
+def upscale_background(ctx, img, callback):
+    def worker():
+        try:
+            ctx.upscale_async(img)
+            result = ctx.wait()
+            callback(result, None)
+        except upscaler.UpscalerError as e:
+            callback(None, e)
+    
+    threading.Thread(target=worker, daemon=True).start()
+
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf")
+    
+    def on_done(result, error):
+        if error:
+            print(f"Error: {error}")
+        else:
+            Image.fromarray((result * 255).astype(np.uint8)).save("async_out.png")
+            print("Async complete!")
+    
+    upscale_background(ctx, input_img, on_done)
+    
+    # Main thread free for UI...
+    import time
+    while threading.active_count() > 1:
+        time.sleep(0.1)
+```
+
+### Batch Processing
+```python
+import glob
+from concurrent.futures import ThreadPoolExecutor
+
+def process_image(args):
+    model_path, input_path, output_path = args
+    with upscaler.Context() as ctx:
+        ctx.load_model(model_path)
+        img = np.array(Image.open(input_path)).astype(np.float32) / 255.0
+        output = ctx.upscale(img)
+        Image.fromarray((output * 255).clip(0, 255).astype(np.uint8)).save(output_path)
+    return output_path
+
+model_path = "realesrgan-x4.gguf"
+input_files = glob.glob("input_frames/*.png")
+output_files = [f"output_frames/{f}" for f in input_files]
+
+args = [(model_path, i, o) for i, o in zip(input_files, output_files)]
+
+with ThreadPoolExecutor(max_workers=2) as executor:
+    for result in executor.map(process_image, args):
+        print(f"Processed: {result}")
+```
+
+### Device Selection
+```python
+# List Vulkan devices
+devices = upscaler.Context.enumerate_devices(upscaler.BackendType.VULKAN)
+for d in devices:
+    print(f"  [{d.device_id}] {d.name} - {d.memory_free//1024**3}GB free")
+
+# Use specific GPU
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf", 
+                   backend=upscaler.BackendType.VULKAN, 
+                   device_id=1)  # Second GPU
+```
+
+### Data Type Handling
+```python
+# Input: uint8 [0, 255], Output: uint8 [0, 255]
+img_uint8 = np.array(Image.open("photo.png"))  # uint8
+
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf")
+    
+    # Specify dtypes explicitly
+    output = ctx.upscale_with_options(
+        img_uint8,
+        input_dtype=upscaler.DataType.UINT8,
+        output_dtype=upscaler.DataType.UINT8
+    )
+    # output is uint8 [0, 255], ready to save
+    Image.fromarray(output).save("out.png")
+```
+
+---
+
+## Progress Callback Details
+
+```python
+def progress_callback(progress: float) -> bool:
+    """
+    progress: 0.0 to 1.0
+    Return True to continue, False to cancel
+    """
+    print(f"{progress * 100:.1f}%")
+    return not should_cancel  # Return False to cancel
+```
+
+**Callback behavior:**
+- Called periodically during processing
+- With tiling: called per tile
+- Without tiling: called at start (0.0) and end (1.0)
+- Returning `False` triggers cancellation
+- Cancellation raises `UpscalerError` with `ErrorCode.PROGRESS_CANCELLED`
+
+---
+
+## Error Handling
+
+```python
+import py_upscaler as upscaler
+
+try:
+    with upscaler.Context() as ctx:
+        ctx.load_model("model.gguf")
+        output = ctx.upscale(input_img)
+
+except upscaler.UpscalerError as e:
+    if e.code == upscaler.ErrorCode.MODEL_LOAD_FAILED:
+        print("Model file not found or invalid")
+    elif e.code == upscaler.ErrorCode.BACKEND_INIT_FAILED:
+        print("GPU backend unavailable, trying CPU...")
+        # Retry with CPU
+    elif e.code == upscaler.ErrorCode.MEMORY_ALLOCATION_FAILED:
+        print("Out of GPU memory - use tiling")
+    elif e.code == upscaler.ErrorCode.PROGRESS_CANCELLED:
+        print("Operation cancelled by user")
+    else:
+        print(f"Error: {e.message} (code: {e.code})")
+```
+
+---
+
+## Input/Output Formats
+
+### NumPy Arrays (Primary)
+```python
+# Expected shapes:
+# Single image: (H, W, C) or (1, H, W, C)
+# Batch: (N, H, W, C)
+
+# Supported dtypes:
+# float32: [0, 1] range
+# float16: [0, 1] range  
+# uint8: [0, 255] range
+
+# Layout: NHWC (NumPy default, not NCHW)
+```
+
+### PIL Images (Convenience)
+```python
+# Load
+img = Image.open("input.png")
+arr = np.array(img).astype(np.float32) / 255.0
+
+# Save
+out_img = Image.fromarray((output * 255).clip(0, 255).astype(np.uint8))
+out_img.save("output.png")
+
+# Direct file-to-file
+upscaler.upscale_file("model.gguf", "input.png", "output.png")
+```
+
+### OpenCV (BGR)
+```python
+import cv2
+
+# Load (OpenCV uses BGR)
+img_bgr = cv2.imread("input.png")
+img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+img_float = img_rgb.astype(np.float32) / 255.0
+
+# Process
+output = ctx.upscale(img_float)
+
+# Save (convert back to BGR)
+out_bgr = cv2.cvtColor((output * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+cv2.imwrite("output.png", out_bgr)
+```
+
+---
+
+## Complete Example
+
+```python
+#!/usr/bin/env python3
+"""
+Complete upscaler-lib Python example demonstrating all features.
+"""
+import py_upscaler as upscaler
+import numpy as np
+from PIL import Image
+import sys
+import os
+
+def main():
+    if len(sys.argv) < 3:
+        print(f"Usage: {sys.argv[0]} <model.gguf> <input.png> [output.png]")
+        return 1
+    
+    model_path = sys.argv[1]
+    input_path = sys.argv[2]
+    output_path = sys.argv[3] if len(sys.argv) > 3 else "output.png"
+    
+    # Check files exist
+    if not os.path.exists(model_path):
+        print(f"Model not found: {model_path}")
+        return 1
+    if not os.path.exists(input_path):
+        print(f"Input not found: {input_path}")
+        return 1
+    
+    # Load image
+    print(f"Loading {input_path}...")
+    img = np.array(Image.open(input_path)).astype(np.float32) / 255.0
+    print(f"  Input: {img.shape[1]}x{img.shape[0]}, {img.shape[2]} channels")
+    
+    # Configure
+    tiling = None
+    if max(img.shape[:2]) > 1024:
+        tiling = upscaler.TilingConfig(512, 512, 32)
+        print(f"  Using tiling: {tiling.tile_width}x{tiling.tile_height}")
+    
+    # Progress callback
+    def progress(p):
+        print(f"\r  Progress: {p*100:.1f}%", end="", flush=True)
+        return True
+    
+    try:
+        with upscaler.Context() as ctx:
+            print(f"Loading model with auto backend...")
+            ctx.load_model(model_path, backend=upscaler.BackendType.AUTO)
+            
+            print(f"  Model: {ctx.get_model_type()}")
+            print(f"  Scale: {ctx.get_scale_factor()}x")
+            print(f"  Backend: {ctx.get_backend_name()}")
+            print(f"  Device: {ctx.get_device_id()}")
+            
+            # Show detailed model info
+            info = ctx.get_model_info()
+            print(f"  Architecture: {info.architecture}")
+            print(f"  Parameters: {info.parameter_count:,}")
+            print(f"  Size: {info.model_size_bytes / 1024 / 1024:.1f} MB")
+            
+            # Process
+            print("Upscaling...")
+            output = ctx.upscale_with_options(
+                img,
+                tiling=tiling,
+                progress_callback=progress if tiling else None
+            )
+            print()  # Newline after progress
+            
+            print(f"  Output: {output.shape[1]}x{output.shape[0]}")
+            
+            # Save
+            out_img = Image.fromarray((output * 255).clip(0, 255).astype(np.uint8))
+            out_img.save(output_path)
+            print(f"Saved to {output_path}")
+            
+    except upscaler.UpscalerError as e:
+        print(f"\nError: {e}")
+        return 1
+    
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+---
+
+## Version Compatibility
+
+| py_upscaler Version | C Library Version | Notes |
+|---------------------|-------------------|-------|
+| 0.2.x | 0.2.x | Current stable |
+| 0.1.x | 0.1.x | Legacy, no tiling/async |
+
+Check compatibility:
+```python
+import py_upscaler as upscaler
+print(f"Python bindings: {upscaler.__version__}")
+print(f"C library: {upscaler.version()}")
+```
+
+---
+
+## Migration from 0.1.x
+
+### Old API (0.1)
+```python
+# Old
+ctx = upscaler.Context()
+ctx.load_model("model.gguf")
+output = ctx.upscale(img)
+ctx.free()
+```
+
+### New API (0.2+)
+```python
+# New - context manager (recommended)
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf")
+    output = ctx.upscale(img)
+# Automatic cleanup
+
+# Or explicit
+ctx = upscaler.Context()
+try:
+    ctx.load_model("model.gguf")
+    output = ctx.upscale(img)
+finally:
+    ctx.close()
+```
+
+---
+
+## Performance Tips
+
+1. **Reuse Context**: Load model once, process many images
+2. **Use uint8**: For standard images, avoids float32 conversion
+3. **Batch when possible**: Stack images into (N, H, W, C) for single call
+4. **Tiling for large images**: Prevents OOM, enables progress
+5. **Async for UI**: Keep main thread responsive
+6. **Warmup**: First call allocates memory, subsequent calls faster

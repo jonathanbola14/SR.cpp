@@ -1,0 +1,89 @@
+#pragma once
+
+#include "upscaler.h"
+#include <ggml.h>
+#include <gguf.h>
+#include <ggml-backend.h>
+
+constexpr size_t UPSCALER_DAT_GRAPH_SIZE = 16384;
+
+// Internal context structure (opaque in public API)
+struct upscaler_context {
+    struct gguf_context *gguf_ctx;
+    struct ggml_context *model_ctx;      // Context holding model weights
+    struct ggml_context *compute_ctx;    // Context for compute graph (reused)
+    struct ggml_cgraph *graph;
+    struct ggml_tensor *input_tensor;
+    struct ggml_tensor *output_tensor;
+    ggml_backend_t backend;
+    ggml_gallocr_t allocr;
+    upscaler_model_type model_type;
+    int scale_factor;
+    int input_channels;
+    int output_channels;
+    bool initialized;
+    upscaler_backend_type backend_type;
+    int device_id;
+    struct ggml_backend_event *async_event;
+    float *async_input_copy;
+    float *async_output;
+    int async_N;
+    int async_H;
+    int async_W;
+    int async_C;
+    int async_out_H;
+    int async_out_W;
+    bool async_pending;
+    bool compute_ctx_dirty;  // Flag to indicate compute_ctx needs rebuilding
+
+    // Model metadata
+    char architecture[64];
+    char author[128];
+    char description[512];
+    char version[32];
+    int64_t parameter_count;
+    size_t model_size_bytes;
+};
+
+// Thread-local error storage
+extern thread_local upscaler_error_code g_last_error;
+extern thread_local char g_last_error_msg[1024];
+
+// Error handling
+void upscaler_set_error(upscaler_error_code code, const char *fmt, ...);
+void upscaler_clear_error(void);
+
+// Model detection
+upscaler_model_type upscaler_detect_model_type(struct gguf_context *gguf_ctx);
+void upscaler_extract_model_metadata(struct gguf_context *gguf_ctx, struct upscaler_context *ctx);
+int upscaler_get_scale_factor_from_model(struct gguf_context *gguf_ctx, upscaler_model_type model_type);
+
+// Backend management
+enum ggml_backend_dev_type upscaler_backend_type_to_ggml(upscaler_backend_type type);
+const char *upscaler_get_backend_name_from_ggml(ggml_backend_t backend);
+bool upscaler_load_backends(char *error_msg, size_t error_msg_size);
+
+ggml_backend_t upscaler_init_backend(upscaler_backend_type backend_type, int device_id, char *error_msg, size_t error_msg_size);
+
+// Graph building
+struct ggml_cgraph *upscaler_build_interpolation_graph(struct ggml_context *ctx, struct ggml_tensor *input, int out_H, int out_W, upscaler_scale_mode mode);
+bool upscaler_build_model_graph(struct upscaler_context *uctx);
+
+// Build model graph at runtime with actual input tensor (weights not loaded yet)
+struct ggml_cgraph *upscaler_build_model_graph_runtime(struct upscaler_context *uctx, struct ggml_context *compute_ctx, struct ggml_tensor *input_tensor, int out_H, int out_W, upscaler_scale_mode mode);
+
+// Load model weights into the allocated graph
+bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgraph *graph);
+
+// Data type conversion
+void upscaler_convert_input_to_float32(const void *input, float *output, int N, int H, int W, int C, upscaler_dtype dtype);
+void upscaler_convert_output_from_float32(const float *input, void *output, int N, int H, int W, int C, upscaler_dtype dtype);
+
+// Tiled processing
+int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int N, int H, int W, int C, void *output, const upscaler_process_options *options);
+
+// Context initialization
+struct upscaler_context *upscaler_init_common_context(void);
+
+// Logging
+void upscaler_log(int level, const char *fmt, ...);
