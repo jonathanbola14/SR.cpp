@@ -14,11 +14,17 @@ except ImportError as e:
 # Re-export with consistent names
 from ._upscaler import Context as UpscalerContext
 
-# Import ProgressCallbackProtocol from ctypes_bindings for type hints
+# Import config classes and ProgressCallbackProtocol from ctypes_bindings for API parity
 try:
+    from ..ctypes_bindings.config import (
+        UpscalerConfig, TilingDefaults, BackendConfig, 
+        ProcessingConfig, PerformanceConfig, LogLevel
+    )
     from ..ctypes_bindings.enums import ProgressCallbackProtocol
 except ImportError:
-    # Fallback definition for type hints
+    # Fallback definitions
+    UpscalerConfig = TilingDefaults = BackendConfig = None
+    ProcessingConfig = PerformanceConfig = LogLevel = None
     from typing import Protocol
     class ProgressCallbackProtocol(Protocol):
         def __call__(self, progress: float) -> bool:
@@ -36,6 +42,13 @@ __all__ = [
     "ModelInfo",
     "TilingConfig",
     "ProcessOptions",
+    # Config
+    "UpscalerConfig",
+    "TilingDefaults",
+    "BackendConfig",
+    "ProcessingConfig",
+    "PerformanceConfig",
+    "LogLevel",
     # Context
     "Context",
     "UpscalerContext",  # alias for compatibility
@@ -56,4 +69,8 @@ __all__ = [
     "error_code_name",
     "upscale_image",
     "upscale_image_with_options",
+    # Config functions
+    "get_config",
+    "set_config",
+    "reset_config",
 ]

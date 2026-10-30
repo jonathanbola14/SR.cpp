@@ -683,6 +683,9 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         }
     };
 
+    // Track which tiles are in each batch for stitching (needed for batch_size > 1)
+    std::vector<std::vector<int>> slot_tile_indices(pipeline_depth);
+
     // Helper function to stitch a completed tile
     auto stitch_tile = [&](int slot_idx, int tile_idx, int src_x, int src_y, int src_w, int src_h,
                           int dst_x, int dst_y, int dst_w, int dst_h) -> int {
@@ -694,13 +697,46 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
             return wait_result;
         }
 
+        // Determine batch index for this tile within the slot's batch
+        int batch_idx = 0;
+        int batch_size = slot->batch_size;
+        if (batch_size > 1) {
+            // Find this tile's position in the batch
+            auto &tile_indices = slot_tile_indices[slot_idx];
+            for (size_t i = 0; i < tile_indices.size(); i++) {
+                if (tile_indices[i] == tile_idx) {
+                    batch_idx = (int)i;
+                    break;
+                }
+            }
+        }
+
         // Convert output dtype if needed
+        // For batch_size > 1, we need to extract the correct tile from batched output
         void *tile_output_data = slot->output_buffer;
         if (converted_tile_output) {
-            upscaler_convert_output_from_float32(
-                slot->output_buffer, converted_tile_output, N, dst_h, dst_w, out_C,
-                options->output_dtype);
+            // Extract the specific tile from batched output
+            size_t tile_output_elements = (size_t)dst_h * dst_w * out_C;
+            size_t tile_output_bytes = tile_output_elements * sizeof(float);
+            
+            if (batch_size > 1) {
+                // Source is batched output, copy the specific tile
+                const float *src_batch = slot->output_buffer + batch_idx * tile_output_elements;
+                float *dst_tile = static_cast<float *>(converted_tile_output);  // Use converted buffer as temp
+                memcpy(dst_tile, src_batch, tile_output_bytes);
+                upscaler_convert_output_from_float32(
+                    dst_tile, converted_tile_output, N, dst_h, dst_w, out_C,
+                    options->output_dtype);
+            } else {
+                upscaler_convert_output_from_float32(
+                    slot->output_buffer, converted_tile_output, N, dst_h, dst_w, out_C,
+                    options->output_dtype);
+            }
             tile_output_data = converted_tile_output;
+        } else if (batch_size > 1) {
+            // Float32 output, need to point to correct tile in batch
+            size_t tile_output_elements = (size_t)dst_h * dst_w * out_C;
+            tile_output_data = (char *)slot->output_buffer + batch_idx * tile_output_elements * sizeof(float);
         }
 
         int tx = tile_idx % tiles_x;

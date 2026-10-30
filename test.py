@@ -12,7 +12,7 @@ with upscaler.Context() as ctx:
     pil = PIL.Image
     
     print(f"backend type: {upscaler.__backend__}")
-    ctx.load_model("models/4x-UltraSharpV2.gguf", upscaler.BackendType.VULKAN, 0)
+    ctx.load_model("models/realesr-general-x4v3.gguf", upscaler.BackendType.VULKAN, 0)
     
     file = pil.open("assets/foto.jpg")
     
