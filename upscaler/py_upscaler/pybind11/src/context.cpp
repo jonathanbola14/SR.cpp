@@ -32,29 +32,15 @@ void bind_context(py::module_ &m) {
              "Upscale image. Input: (H,W,C) or (N,H,W,C) float32 [0,1]. Returns "
              "upscaled array.")
         .def("upscale_with_options",
-             static_cast<py::array_t<float> (PyUpscalerContext::*)(
-                 const py::array_t<float> &, const ProcessOptions &, py::tuple)>(
-                 &PyUpscalerContext::upscale_with_options),
-             py::arg("input"), py::arg("options"),
-             py::arg("out_shape") = py::tuple(),
-             "Upscale with full options (tiling, progress, dtype). Input: "
-             "float32 [0,1].")
-        .def(
-            "upscale_with_options",
-            static_cast<py::array_t<uint8_t> (PyUpscalerContext::*)(
-                const py::array_t<uint8_t> &, const ProcessOptions &, py::tuple)>(
-                &PyUpscalerContext::upscale_with_options),
-            py::arg("input"), py::arg("options"),
-            py::arg("out_shape") = py::tuple(),
-            "Upscale with full options. Input: uint8 [0,255], output: uint8.")
-        .def("upscale_with_options",
-             static_cast<py::array_t<uint16_t> (PyUpscalerContext::*)(
-                 const py::array_t<uint16_t> &, const ProcessOptions &,
-                 py::tuple)>(&PyUpscalerContext::upscale_with_options),
-             py::arg("input"), py::arg("options"),
-             py::arg("out_shape") = py::tuple(),
-             "Upscale with full options. Input: float16 (as uint16_t), output: "
-             "float16.")
+              &PyUpscalerContext::upscale_with_options,
+              py::arg("input"),
+              py::arg("scale_mode") = ScaleMode::BICUBIC,
+              py::arg("input_dtype") = DataType::FLOAT32,
+              py::arg("output_dtype") = DataType::FLOAT32,
+              py::arg("tiling") = py::none(),
+              py::arg("progress_callback") = py::none(),
+              py::arg("out_shape") = py::tuple(),
+              "Upscale with full options (tiling, progress, dtype). Matches ctypes API.")
         .def("upscale_async", &PyUpscalerContext::upscale_async, py::arg("input"),
              py::arg("mode") = ScaleMode::BICUBIC,
              py::arg("out_shape") = py::tuple(),
@@ -110,7 +96,12 @@ void bind_context(py::module_ &m) {
 
     m.def("upscale_image_with_options", &upscale_image_with_options_func,
           "One-shot upscale with full options", py::arg("model_path"),
-          py::arg("input"), py::arg("options"),
+          py::arg("input"),
+          py::arg("scale_mode") = ScaleMode::BICUBIC,
+          py::arg("input_dtype") = DataType::FLOAT32,
+          py::arg("output_dtype") = DataType::FLOAT32,
+          py::arg("tiling") = py::none(),
+          py::arg("progress_callback") = py::none(),
           py::arg("out_shape") = py::tuple(),
           py::arg("backend") = BackendType::AUTO, py::arg("device_id") = -1);
 }

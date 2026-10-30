@@ -11,7 +11,7 @@ with upscaler.Context() as ctx:
     
     pil = PIL.Image
     
-    print(f"backend type: {upscaler.backend_type_name}")
+    print(f"backend type: {upscaler.__backend__}")
     ctx.load_model("models/4x-UltraSharpV2.gguf", upscaler.BackendType.VULKAN, 0)
     
     file = pil.open("assets/foto.jpg")
@@ -20,7 +20,7 @@ with upscaler.Context() as ctx:
     
     print(img.dtype)
     
-    tile_size = 64
+    tile_size = 128
     
     tiling = upscaler.TilingConfig(
         tile_width=tile_size,

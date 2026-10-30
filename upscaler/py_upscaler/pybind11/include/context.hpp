@@ -222,11 +222,16 @@ public:
         return output;
     }
 
-    // Upscale with full options (tiling, progress, dtype conversion)
-    template <typename InputT, typename OutputT>
-    py::array upscale_with_options(const py::array_t<InputT> &input,
-                                   const ProcessOptions &options,
-                                   py::tuple out_shape = py::tuple()) {
+    // Upscale with full options (tiling, progress, dtype conversion) - matches ctypes API
+    py::array upscale_with_options(
+        const py::array &input,
+        ScaleMode scale_mode = ScaleMode::BICUBIC,
+        DataType input_dtype = DataType::FLOAT32,
+        DataType output_dtype = DataType::FLOAT32,
+        py::object tiling = py::none(),
+        py::function progress_callback = py::none(),
+        py::tuple out_shape = py::tuple()
+    ) {
         if (!ctx_)
             throw std::runtime_error("No model loaded");
 
@@ -265,10 +270,9 @@ public:
         }
         int out_C = get_output_channels();
 
-        // Create output array with appropriate dtype
-        py::array output;
+        // Determine output dtype
         py::dtype out_dtype;
-        switch (options.output_dtype) {
+        switch (output_dtype) {
         case DataType::FLOAT32:
             out_dtype = py::dtype::of<float>();
             break;
@@ -278,19 +282,46 @@ public:
         case DataType::UINT8:
             out_dtype = py::dtype::of<uint8_t>();
             break;
+        default:
+            out_dtype = py::dtype::of<float>();
         }
         std::vector<ssize_t> out_shape_vec = {N, out_H, out_W, out_C};
-        output = py::array(out_dtype, out_shape_vec);
+        py::array output(out_dtype, out_shape_vec);
         py::buffer_info out_buf = output.request();
 
         // Ensure input is C-contiguous
-        py::array_t<InputT> input_contig = input;
+        py::array input_contig = input;
         if (!(input_contig.flags() & py::array::c_style)) {
-            input_contig = py::array_t<InputT>(input);
+            input_contig = py::array(input);
         }
 
-        // Convert options to C struct
-        upscaler_process_options c_options = options.to_c_options();
+        // Build C options
+        upscaler_process_options c_options = UPSCALER_PROCESS_OPTIONS_DEFAULT;
+        c_options.scale_mode = static_cast<upscaler_scale_mode>(scale_mode);
+        c_options.input_dtype = static_cast<upscaler_dtype>(input_dtype);
+        c_options.output_dtype = static_cast<upscaler_dtype>(output_dtype);
+
+        upscaler_tiling_config c_tiling;
+        bool has_tiling = false;
+        if (!tiling.is_none()) {
+            c_tiling = static_cast<upscaler_tiling_config>(tiling.cast<TilingConfig>());
+            c_options.tiling = &c_tiling;
+            has_tiling = true;
+        }
+
+        // Progress callback
+        if (!progress_callback.is_none()) {
+            c_options.progress_cb = [](float progress, void *user_data) -> int {
+                auto *callback = static_cast<py::function *>(user_data);
+                try {
+                    py::object result = (*callback)(progress);
+                    return result.cast<bool>() ? 1 : 0;
+                } catch (...) {
+                    return 0; // Cancel on exception
+                }
+            };
+            c_options.progress_user_data = const_cast<py::function *>(&progress_callback);
+        }
 
         // Call upscaler with options
         int result = upscaler_process_with_options(
@@ -311,28 +342,6 @@ public:
         }
 
         return output;
-    }
-
-    // Convenience wrapper for float32 input/output
-    py::array_t<float> upscale_with_options(const py::array_t<float> &input,
-                                            const ProcessOptions &options,
-                                            py::tuple out_shape = py::tuple()) {
-        return upscale_with_options<float, float>(input, options, out_shape);
-    }
-
-    // Convenience wrapper for uint8 input/output
-    py::array_t<uint8_t> upscale_with_options(const py::array_t<uint8_t> &input,
-                                              const ProcessOptions &options,
-                                              py::tuple out_shape = py::tuple()) {
-        return upscale_with_options<uint8_t, uint8_t>(input, options, out_shape);
-    }
-
-    // Convenience wrapper for float16 (as uint16_t) input/output
-    py::array_t<uint16_t>
-    upscale_with_options(const py::array_t<uint16_t> &input,
-                         const ProcessOptions &options,
-                         py::tuple out_shape = py::tuple()) {
-        return upscale_with_options<uint16_t, uint16_t>(input, options, out_shape);
     }
 
     // Async upscale
@@ -508,7 +517,12 @@ inline py::array_t<float> upscale_image_func(
 inline py::array upscale_image_with_options_func(
     const std::string &model_path,
     const py::array &input, // Generic array for different dtypes
-    const ProcessOptions &options, py::tuple out_shape = py::tuple(),
+    ScaleMode scale_mode = ScaleMode::BICUBIC,
+    DataType input_dtype = DataType::FLOAT32,
+    DataType output_dtype = DataType::FLOAT32,
+    py::object tiling = py::none(),
+    py::function progress_callback = py::none(),
+    py::tuple out_shape = py::tuple(),
     BackendType backend = BackendType::AUTO, int device_id = -1) {
     PyUpscalerContext ctx;
     ctx.load_model(model_path, backend, device_id);
@@ -516,15 +530,12 @@ inline py::array upscale_image_with_options_func(
     // Dispatch based on input dtype
     py::buffer_info buf = input.request();
     if (buf.format == py::format_descriptor<float>::format()) {
-        return ctx.upscale_with_options(input.cast<py::array_t<float>>(), options,
-                                        out_shape);
+        return ctx.upscale_with_options(input.cast<py::array_t<float>>(), scale_mode, input_dtype, output_dtype, tiling, progress_callback, out_shape);
     } else if (buf.format == py::format_descriptor<uint8_t>::format()) {
-        return ctx.upscale_with_options(input.cast<py::array_t<uint8_t>>(), options,
-                                        out_shape);
+        return ctx.upscale_with_options(input.cast<py::array_t<uint8_t>>(), scale_mode, input_dtype, output_dtype, tiling, progress_callback, out_shape);
     } else if (buf.format == py::format_descriptor<uint16_t>::format()) {
         // Treat uint16 as float16
-        return ctx.upscale_with_options(input.cast<py::array_t<uint16_t>>(),
-                                        options, out_shape);
+        return ctx.upscale_with_options(input.cast<py::array_t<uint16_t>>(), scale_mode, input_dtype, output_dtype, tiling, progress_callback, out_shape);
     }
 
     throw std::runtime_error("Unsupported input dtype: " +
