@@ -16,7 +16,7 @@ with upscaler.Context() as ctx:
     
     file = pil.open("assets/foto.jpg")
     
-    img = np.array(file, np.float32)
+    img = np.array(file.convert("RGB"), dtype=np.uint8)
     
     print(img.dtype)
     
@@ -33,7 +33,11 @@ with upscaler.Context() as ctx:
         return True
     
     backend_cfg = upscaler.BackendConfig()
-    processing_cfg = upscaler.ProcessingConfig(input_dtype=upscaler.DataType.FLOAT32, output_dtype=upscaler.DataType.UINT8)
+    processing_cfg = upscaler.ProcessingConfig(
+        input_dtype=upscaler.DataType.UINT8,
+        output_dtype=upscaler.DataType.UINT8,
+    )
+    
     performance_cfg = upscaler.PerformanceConfig(12)
     
     config = upscaler.UpscalerConfig(backend_cfg, processing_cfg, performance_cfg)
@@ -43,9 +47,12 @@ with upscaler.Context() as ctx:
     try:
         output = ctx.upscale_with_options(
                 img,
+                input_dtype=upscaler.DataType.UINT8,
+                output_dtype=upscaler.DataType.UINT8,
                 tiling=tiling,
                 progress_callback=progress
             )
+        
     except UpscalerError as e:
         print(f"Cancelado: {e}")
     
