@@ -513,3 +513,49 @@ if (result != UPSCALER_SUCCESS) {
 - **Context**: Not thread-safe. One context per thread, or use mutex.
 - **Global functions**: `upscaler_set_num_threads`, `upscaler_set_log_level`, `upscaler_enumerate_devices` are thread-safe.
 - **Async**: `upscaler_process_async` + `upscaler_wait` + `upscaler_cancel` are designed for multi-threaded use (start in one thread, wait/cancel in another).
+
+---
+
+## Async Tile Pipeline & Persistent Weights
+
+### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `UPSCALER_PIPELINE_DEPTH` | 2 | Async pipeline slots (1=serial, 2-4=async) |
+| `UPSCALER_PROFILE` | 0 | Enable per-tile profiling (1=on) |
+
+```c
+// Set via environment before initialization
+// Or use setenv() in code:
+setenv("UPSCALER_PIPELINE_DEPTH", "4", 1);
+setenv("UPSCALER_PROFILE", "1", 1);
+
+struct upscaler_context *ctx = upscaler_init_from_file("model.gguf", UPSCALER_BACKEND_AUTO, -1);
+// Persistent weights: uploaded to GPU here (once)
+
+upscaler_tiling_config tiling = {512, 512, 32, 1};
+upscaler_process_options opts = UPSCALER_PROCESS_OPTIONS_DEFAULT;
+opts.tiling = &tiling;
+
+int result = upscaler_process_with_options(ctx, input, N, H, W, C, output, &opts);
+// Tiling uses async pipeline (K slots) + GPU→GPU weight copies
+```
+
+### Profiling Output
+
+With `UPSCALER_PROFILE=1` (stderr):
+```
+[profile] tiles=36  build=0.29  galloc=0.04  weight_upload=0.00  input_upload=1.54  compute=113.48  output_download=0.29  stitch=3.03  total=118.67 ms
+```
+Note `weight_upload=0.00` - weights uploaded at model load via persistent weights.
+
+### Pipeline Depth Tuning
+
+| K Value | Use Case |
+|---------|----------|
+| 1 | Baseline (serial), debugging |
+| 2 | Default - good balance |
+| 3-4 | High-latency GPUs, large images, many tiles |
+
+**Tip**: Profile with `UPSCALER_PROFILE=1` to measure compute vs overhead and find optimal K for your hardware/model.

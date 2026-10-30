@@ -66,6 +66,11 @@ struct upscaler_context *upscaler_init_from_file(const char *model_path, upscale
         return NULL;
     }
 
+    // Upload model weights to GPU (persistent weights - single upload at model load)
+    if (!upscaler_upload_model_weights_to_gpu(ctx)) {
+        upscaler_log(2, "Warning: Failed to upload model weights to GPU\n");
+    }
+
     // Try to build model graph from weights (verify model type is supported)
     if (!upscaler_build_model_graph(ctx)) {
         // Fallback: we'll build interpolation graph on demand
@@ -128,6 +133,11 @@ struct upscaler_context *upscaler_init_from_buffer(const void *data, size_t size
         gguf_free(ctx->gguf_ctx);
         free(ctx);
         return NULL;
+    }
+
+    // Upload model weights to GPU (persistent weights - single upload at model load)
+    if (!upscaler_upload_model_weights_to_gpu(ctx)) {
+        upscaler_log(2, "Warning: Failed to upload model weights to GPU\n");
     }
 
     if (!upscaler_build_model_graph(ctx)) {

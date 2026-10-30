@@ -325,6 +325,39 @@ ctx.upscale(dummy)  # Warm up
 output = ctx.upscale_with_options(large_img, tiling=tiling)
 ```
 
+### 4. Enable Async Pipeline for GPU Backends
+```bash
+# Enable async tile pipeline (K=2 default, up to 4)
+export UPSCALER_PIPELINE_DEPTH=4
+
+# Profile to measure benefit
+export UPSCALER_PROFILE=1
+```
+
+The async pipeline overlaps CPU (input prep, stitching) with GPU (compute) using a ring buffer of K slots. Best for:
+- GPU backends (Vulkan, CUDA, Metal)
+- Many tiles (>10)
+- Large models where compute dominates
+
+---
+
+## Persistent Weights (Automatic)
+
+Since v0.2+, **weights are uploaded to GPU once at model load** (persistent weights), not per tile size. This eliminates redundant uploads and uses fast GPU→GPU copies.
+
+```python
+# Weights uploaded to GPU here (once)
+with upscaler.Context() as ctx:
+    ctx.load_model("realesrgan-x4.gguf")  # Persistent weights enabled automatically
+    
+    # Tiled processing uses GPU→GPU weight copies (fast!)
+    output = ctx.upscale_with_options(large_img, tiling=tiling)
+```
+
+Profiling shows `weight_upload=0.00` during tiling (upload happened at load time).
+
+---
+
 ---
 
 ## Troubleshooting Tiling

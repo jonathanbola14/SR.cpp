@@ -75,6 +75,9 @@ struct ggml_cgraph *upscaler_build_model_graph_runtime(struct upscaler_context *
 // Load model weights into the allocated graph
 bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgraph *graph);
 
+// Upload model weights to GPU backend (persistent weights - called once at model load)
+bool upscaler_upload_model_weights_to_gpu(struct upscaler_context *uctx);
+
 // Data type conversion
 void upscaler_convert_input_to_float32(const void *input, float *output, int N, int H, int W, int C, upscaler_dtype dtype);
 void upscaler_convert_output_from_float32(const float *input, void *output, int N, int H, int W, int C, upscaler_dtype dtype);

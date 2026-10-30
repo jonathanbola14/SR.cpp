@@ -26,7 +26,6 @@ with upscaler.Context() as ctx:
         tile_overlap=16,
         batch_size=2
     )
-
     
     def progress(p):
         print(f"\rProgress: {p*100:.1f}%", end="", flush=True)

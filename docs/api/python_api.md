@@ -731,3 +731,46 @@ finally:
 4. **Tiling for large images**: Prevents OOM, enables progress
 5. **Async for UI**: Keep main thread responsive
 6. **Warmup**: First call allocates memory, subsequent calls faster
+7. **Async Pipeline**: Set `UPSCALER_PIPELINE_DEPTH=2..4` for GPU backends
+8. **Persistent Weights**: Automatic - weights uploaded once at `load_model()`
+
+## Async Tile Pipeline & Persistent Weights
+
+### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `UPSCALER_PIPELINE_DEPTH` | 2 | Async pipeline slots (1=serial, 2-4=async) |
+| `UPSCALER_PROFILE` | 0 | Enable per-tile profiling (1=on) |
+| `UPSCALER_BINDING` | ctypes | Python binding: ctypes or pybind11 |
+
+```bash
+# Maximum async performance
+export UPSCALER_PIPELINE_DEPTH=4
+export UPSCALER_PROFILE=1
+
+# Debug with serial processing
+export UPSCALER_PIPELINE_DEPTH=1
+```
+
+```python
+import os
+os.environ["UPSCALER_PIPELINE_DEPTH"] = "4"
+os.environ["UPSCALER_PROFILE"] = "1"
+
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf")  # Persistent weights: GPU upload here
+    output = ctx.upscale_with_options(large_img, tiling=tiling)  # Fast GPU→GPU copies
+```
+
+### Profiling Output
+
+With `UPSCALER_PROFILE=1`:
+```
+[profile] tiles=36  build=0.29  galloc=0.04  weight_upload=0.00  input_upload=1.54  compute=113.48  output_download=0.29  stitch=3.03  total=118.67 ms
+```
+Note `weight_upload=0.00` - weights uploaded at model load, not during tiling.
+
+---
+
+## Version Compatibility

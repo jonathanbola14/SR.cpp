@@ -94,6 +94,25 @@ bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgra
         return true;
     }
 
+    // Check if model weights are already on GPU (persistent weights)
+    bool use_gpu_copy = false;
+    if (uctx && uctx->backend) {
+        ggml_backend_dev_t backend_dev = ggml_backend_get_device(uctx->backend);
+        if (backend_dev) {
+            // Check if source tensors are already on GPU
+            for (const auto &info : weight_infos) {
+                if (info.src_tensor && info.src_tensor->data && info.src_tensor->buffer) {
+                    ggml_backend_buffer_t src_buffer = info.src_tensor->buffer;
+                    ggml_backend_buffer_type_t src_buft = ggml_backend_buffer_get_type(src_buffer);
+                    if (src_buft && ggml_backend_buft_get_device(src_buft) == backend_dev) {
+                        use_gpu_copy = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     for (const auto &info : weight_infos) {
         if (!info.dst_tensor) {
             weight_infos.clear();
@@ -145,13 +164,71 @@ bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgra
             }
             ggml_backend_tensor_set(info.dst_tensor, converted.data(), 0,
                                     dst_size);
+        } else if (use_gpu_copy && uctx && uctx->backend) {
+            // GPU-to-GPU copy (persistent weights) - much faster than CPU→GPU
+            ggml_backend_tensor_copy_async(uctx->backend, uctx->backend,
+                                          info.src_tensor, info.dst_tensor);
         } else {
+            // CPU-to-GPU copy (standard path)
             ggml_backend_tensor_set(info.dst_tensor, info.src_tensor->data, 0,
                                     src_size);
         }
     }
 
     weight_infos.clear();
+    return true;
+}
+
+// Upload all model weights from model_ctx (CPU) to GPU backend
+// Called once at model load time for persistent weights
+bool upscaler_upload_model_weights_to_gpu(struct upscaler_context *uctx) {
+    if (!uctx || !uctx->model_ctx || !uctx->backend) {
+        return false;
+    }
+
+    // Only upload if backend is not CPU
+    ggml_backend_dev_t backend_dev = ggml_backend_get_device(uctx->backend);
+    if (!backend_dev) {
+        return true; // CPU backend, nothing to do
+    }
+
+    // Get default buffer type for the backend
+    ggml_backend_buffer_type_t buf_type = ggml_backend_get_default_buffer_type(uctx->backend);
+    if (!buf_type) {
+        return false;
+    }
+
+    // Collect all weight tensors that need GPU buffers
+    std::vector<struct ggml_tensor *> weight_tensors;
+    struct ggml_tensor *tensor = ggml_get_first_tensor(uctx->model_ctx);
+    while (tensor) {
+        if (tensor->data && ggml_nbytes(tensor) > 0) {
+            weight_tensors.push_back(tensor);
+        }
+        tensor = ggml_get_next_tensor(uctx->model_ctx, tensor);
+    }
+
+    if (weight_tensors.empty()) {
+        return true;
+    }
+
+    // Allocate a single GPU buffer for all weight tensors
+    ggml_backend_buffer_t gpu_buffer = ggml_backend_buft_alloc_buffer_n(
+        buf_type, weight_tensors.data(), (int)weight_tensors.size());
+    if (!gpu_buffer) {
+        return false;
+    }
+
+    // Initialize each tensor in the GPU buffer and copy data
+    for (struct ggml_tensor *t : weight_tensors) {
+        if (ggml_backend_buffer_init_tensor(gpu_buffer, t) == GGML_STATUS_SUCCESS) {
+            ggml_backend_tensor_set(t, t->data, 0, ggml_nbytes(t));
+        }
+    }
+
+    // Synchronize to ensure all uploads complete
+    ggml_backend_synchronize(uctx->backend);
+
     return true;
 }
 

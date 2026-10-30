@@ -537,6 +537,127 @@ switch (result) {
 4. **Don't reuse context concurrently** - One async operation per context at a time
 5. **Keep callbacks fast** - Don't do heavy work in progress callbacks
 6. **Use threading for GUI** - Never block the main/UI thread
+7. **Tune pipeline depth** - Set `UPSCALER_PIPELINE_DEPTH=2..4` for GPU backends
+8. **Use persistent weights** - Weights uploaded once at model load (auto-enabled)
+
+---
+## Async Tile Pipeline (Phase 2)
+
+The **async tile pipeline** enables CPU⟷GPU overlap for tiled processing, eliminating per-tile serialization.
+
+### How It Works
+
+Traditional tiled processing (serial):
+```
+Tile 1: [Build Graph] → [Upload Weights] → [Upload Input] → [Compute] → [Download] → [Stitch]
+Tile 2: [Build Graph] → [Upload Weights] → [Upload Input] → [Compute] → [Download] → [Stitch]
+...
+```
+
+Async Pipeline (K=2 slots):
+```
+Time ─────────────────────────────────────────────────────────────►
+
+Slot 0: [Graph 1] → [Weights] → [Input 1] → [Compute 1] → [Download 1] → [Stitch 1]
+Slot 1:              [Graph 2] → [Weights] → [Input 2] → [Compute 2] → [Download 2] → [Stitch 2]
+Slot 0:                                     [Graph 1] → [Weights] → [Input 3] → [Compute 3] → ...
+```
+
+- **Ring buffer** producer-consumer with K slots (default K=2)
+- **Pre-built graphs** per unique tile size (max 4: full, right-edge, bottom-edge, corner)
+- **ggml events** for fine-grained CPU⟷GPU synchronization
+- **drain_all()** ensures clean shutdown on cancellation/error
+
+### Configuration
+
+```bash
+# Pipeline depth (1=serial, 2..4=async pipeline)
+export UPSCALER_PIPELINE_DEPTH=2
+
+# Enable profiling to measure
+export UPSCALER_PROFILE=1
+```
+
+```python
+import os
+os.environ["UPSCALER_PIPELINE_DEPTH"] = "4"  # K=4 slots
+os.environ["UPSCALER_PROFILE"] = "1"         # Enable profiling
+
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf")
+    # Tiled processing automatically uses async pipeline
+    output = ctx.upscale_with_options(large_image, tiling=tiling)
+```
+
+### Performance Tuning
+
+| K Value | Use Case |
+|---------|----------|
+| 1 | Baseline (serial), debugging |
+| 2 | Default - good balance |
+| 3-4 | High-latency GPUs, large images |
+
+**Tip**: Use `UPSCALER_PROFILE=1` to measure compute vs overhead and find optimal K.
+
+---
+
+## Persistent Weights (Phase 6)
+
+**Persistent weights** upload model weights to GPU **once at model load**, eliminating per-graph weight uploads.
+
+### Before (per-graph upload):
+```
+load_model(): Load GGUF to CPU
+process(): For each unique tile size:
+    1. Build graph
+    2. Upload ALL weights to GPU  ← repeated!
+    3. Process tiles
+```
+
+### After (persistent weights):
+```
+load_model(): Load GGUF to CPU + Upload ALL weights to GPU  ← once!
+process(): For each unique tile size:
+    1. Build graph
+    2. GPU→GPU copy weights  ← fast!
+    3. Process tiles
+```
+
+### Benefits
+
+- **Eliminates redundant weight uploads** (was once per unique tile size, max 4)
+- **GPU→GPU copy** via `ggml_backend_tensor_copy_async` (much faster than CPU→GPU)
+- **Automatic** - enabled by default for non-CPU backends
+
+### Profiling Output
+
+With `UPSCALER_PROFILE=1`:
+```
+# Before persistent weights:
+[profile] tiles=36  weight_upload=45.23  ...
+
+# After persistent weights:
+[profile] tiles=36  weight_upload=0.00  ...  # Weights uploaded at load time!
+```
+
+---
+
+## Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `UPSCALER_PIPELINE_DEPTH` | 2 | Async pipeline slots (1=serial, 2-4=async) |
+| `UPSCALER_PROFILE` | 0 | Enable per-tile profiling (1=on) |
+| `UPSCALER_BINDING` | ctypes | Python binding: ctypes or pybind11 |
+
+```bash
+# Maximum async performance
+export UPSCALER_PIPELINE_DEPTH=4
+export UPSCALER_PROFILE=1
+
+# Debug with serial processing
+export UPSCALER_PIPELINE_DEPTH=1
+```
 
 ---
 

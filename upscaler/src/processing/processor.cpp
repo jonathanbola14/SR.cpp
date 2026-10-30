@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <chrono>
+#include <climits>
 
 // Profiling support (enabled via UPSCALER_PROFILE=1 env var)
 static bool upscaler_profile_enabled = false;
@@ -248,8 +249,209 @@ void upscaler_convert_output_from_float32(const float *input, void *output, int 
     }
 }
 
-// Synchronous tiled processing - simple and correct implementation
-// Processes each tile by calling upscaler_process_ex internally
+// ============================================================================
+// Async Pipeline Implementation (Phase 2)
+// ============================================================================
+
+// Pre-built graph for a specific tile size
+struct upscaler_tile_graph {
+    int src_w;
+    int src_h;
+    struct ggml_context *compute_ctx;
+    struct ggml_cgraph *graph;
+    struct ggml_tensor *input_tensor;
+    struct ggml_tensor *output_tensor;
+    struct ggml_gallocr *allocr;
+    struct ggml_backend_event *event;
+};
+
+static void upscaler_tile_graph_init(struct upscaler_tile_graph *tg) {
+    tg->src_w = 0;
+    tg->src_h = 0;
+    tg->compute_ctx = NULL;
+    tg->graph = NULL;
+    tg->input_tensor = NULL;
+    tg->output_tensor = NULL;
+    tg->allocr = NULL;
+    tg->event = NULL;
+}
+
+static void upscaler_tile_graph_free(struct upscaler_tile_graph *tg) {
+    if (tg->event) {
+        ggml_backend_event_free(tg->event);
+        tg->event = NULL;
+    }
+    if (tg->allocr) {
+        ggml_gallocr_free(tg->allocr);
+        tg->allocr = NULL;
+    }
+    if (tg->graph) {
+        // graph is owned by compute_ctx
+        tg->graph = NULL;
+    }
+    if (tg->compute_ctx) {
+        ggml_free(tg->compute_ctx);
+        tg->compute_ctx = NULL;
+    }
+    tg->src_w = 0;
+    tg->src_h = 0;
+}
+
+// Build graph for a specific tile size
+static int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_context *ctx,
+                                       int N, int src_h, int src_w, int C, int scale, upscaler_scale_mode mode) {
+    tg->src_w = src_w;
+    tg->src_h = src_h;
+
+    // Create compute context
+    double t0 = upscaler_profile_now_ms();
+    struct ggml_init_params params = {
+        .mem_size = upscaler_compute_context_size(ctx),
+        .mem_buffer = NULL,
+        .no_alloc = true,
+    };
+    tg->compute_ctx = ggml_init(params);
+    if (!tg->compute_ctx) {
+        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
+    // Create input tensor
+    tg->input_tensor = ggml_new_tensor_4d(tg->compute_ctx, GGML_TYPE_F32, src_w, src_h, C, N);
+    ggml_set_name(tg->input_tensor, "input");
+    ggml_set_input(tg->input_tensor);
+
+    // Build graph
+    tg->graph = upscaler_build_model_graph_runtime(ctx, tg->compute_ctx, tg->input_tensor, src_h * scale, src_w * scale, mode);
+    if (!tg->graph) {
+        return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
+    }
+    upscaler_profile_accum(&g_profile_data.build_ms, t0);
+
+    // Create allocator
+    t0 = upscaler_profile_now_ms();
+    tg->allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));
+    if (!tg->allocr || !ggml_gallocr_alloc_graph(tg->allocr, tg->graph)) {
+        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+    upscaler_profile_accum(&g_profile_data.galloc_ms, t0);
+
+    // Load model weights
+    t0 = upscaler_profile_now_ms();
+    if (!upscaler_load_model_weights(ctx, tg->graph)) {
+        return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
+    }
+    upscaler_profile_accum(&g_profile_data.weight_upload_ms, t0);
+
+    // Get output tensor
+    tg->output_tensor = ggml_graph_get_tensor(tg->graph, "output");
+    if (!tg->output_tensor) {
+        return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+    }
+
+    // Create event for synchronization
+    ggml_backend_dev_t device = ggml_backend_get_device(ctx->backend);
+    if (device) {
+        tg->event = ggml_backend_event_new(device);
+    }
+
+    return UPSCALER_SUCCESS;
+}
+
+// Per-slot resources for async pipeline (lightweight, borrows graphs)
+struct upscaler_async_slot {
+    float *input_buffer;     // NHWC float input for this tile
+    float *output_buffer;    // Model output buffer
+    int tile_idx;            // Current tile index being processed (-1 if free)
+    bool in_flight;          // True if compute_async submitted, waiting for event
+    struct upscaler_tile_graph *graph;  // Borrowed graph for this tile
+};
+
+static void upscaler_async_slot_init(struct upscaler_async_slot *slot, size_t max_tile_input_size, size_t max_tile_output_size) {
+    slot->input_buffer = (float *)malloc(max_tile_input_size * sizeof(float));
+    slot->output_buffer = (float *)malloc(max_tile_output_size);
+    slot->tile_idx = -1;
+    slot->in_flight = false;
+    slot->graph = NULL;
+}
+
+static void upscaler_async_slot_free(struct upscaler_async_slot *slot) {
+    free(slot->input_buffer);
+    slot->input_buffer = NULL;
+    free(slot->output_buffer);
+    slot->output_buffer = NULL;
+    slot->tile_idx = -1;
+    slot->in_flight = false;
+    slot->graph = NULL;
+}
+
+// Submit a tile for async processing on a slot using the appropriate pre-built graph
+static int upscaler_async_slot_submit(struct upscaler_async_slot *slot, struct upscaler_context *ctx,
+                                      const float *tile_input, int N, int src_h, int src_w, int C) {
+    size_t input_size = (size_t)N * src_h * src_w * C * sizeof(float);
+
+    // Upload input
+    double t0 = upscaler_profile_now_ms();
+    upscaler_nhwc_to_ggml(tile_input, slot->input_buffer, N, src_h, src_w, C);
+    ggml_backend_tensor_set(slot->graph->input_tensor, slot->input_buffer, 0, input_size);
+    upscaler_profile_accum(&g_profile_data.input_upload_ms, t0);
+
+    // Submit async compute using the slot's borrowed graph
+    t0 = upscaler_profile_now_ms();
+    enum ggml_status status = ggml_backend_graph_compute_async(ctx->backend, slot->graph->graph);
+    if (status != GGML_STATUS_SUCCESS) {
+        return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+    }
+    upscaler_profile_accum(&g_profile_data.compute_ms, t0);
+
+    // Record event for this submission
+    if (slot->graph->event) {
+        ggml_backend_event_record(slot->graph->event, ctx->backend);
+    }
+
+    slot->in_flight = true;
+    if (upscaler_profile_enabled) g_profile_data.tile_count++;
+    return UPSCALER_SUCCESS;
+}
+
+// Wait for slot's async compute to complete and download output
+static int upscaler_async_slot_wait_and_download(struct upscaler_async_slot *slot, struct upscaler_context *ctx) {
+    if (!slot->in_flight || !slot->graph) {
+        return UPSCALER_SUCCESS;
+    }
+
+    // Wait for event
+    if (slot->graph->event) {
+        ggml_backend_event_synchronize(slot->graph->event);
+    } else {
+        ggml_backend_synchronize(ctx->backend);
+    }
+
+    // Download output
+    double t0 = upscaler_profile_now_ms();
+    size_t output_size = ggml_nbytes(slot->graph->output_tensor);
+    ggml_backend_tensor_get(slot->graph->output_tensor, slot->output_buffer, 0, output_size);
+    upscaler_profile_accum(&g_profile_data.output_download_ms, t0);
+
+    slot->in_flight = false;
+    return UPSCALER_SUCCESS;
+}
+
+// Drain all in-flight slots (wait for all pending async operations)
+static int upscaler_async_drain_all(struct upscaler_async_slot *slots, int num_slots, struct upscaler_context *ctx) {
+    for (int i = 0; i < num_slots; i++) {
+        if (slots[i].in_flight) {
+            int result = upscaler_async_slot_wait_and_download(&slots[i], ctx);
+            if (result != UPSCALER_SUCCESS) {
+                return result;
+            }
+        }
+    }
+    return UPSCALER_SUCCESS;
+}
+
+// ============================================================================
+// Tiled Processing with Async Pipeline (Phase 2 + 3)
+// ============================================================================
 int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int N, int H, int W, int C, void *output, const upscaler_process_options *options) {
     upscaler_profile_init();
 
@@ -310,152 +512,347 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
                                     : options->output_dtype == UPSCALER_DTYPE_FLOAT16
                                         ? sizeof(uint16_t)
                                         : sizeof(uint8_t);
-    float *tile_input = (float *)malloc(tile_input_count * sizeof(float));
-    float *tile_output = (float *)malloc(tile_output_count * sizeof(float));
-    void *converted_tile_output =
-        options->output_dtype == UPSCALER_DTYPE_FLOAT32
-            ? NULL
-            : malloc(tile_output_count * output_element_size);
-    if (!tile_input || !tile_output ||
-        (options->output_dtype != UPSCALER_DTYPE_FLOAT32 &&
-        !converted_tile_output)) {
-        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                        "Failed to allocate tile processing buffers");
-        free(converted_input);
-        free(tile_input);
-        free(tile_output);
-        free(converted_tile_output);
-        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-    }
+    size_t model_output_size = (size_t)N * tile_w * tile_h * out_C * scale * scale * sizeof(float);
 
-    // Process each tile
+    // Pipeline depth (default K=2, configurable via env for testing)
+    int pipeline_depth = 2;
+    const char *env_depth = getenv("UPSCALER_PIPELINE_DEPTH");
+    if (env_depth) {
+        int d = atoi(env_depth);
+        if (d >= 1 && d <= 4) pipeline_depth = d;
+    }
+    if (pipeline_depth > (int)total_tiles) pipeline_depth = (int)total_tiles;
+
+    // Pre-compute all unique tile sizes in the grid (max 4: full, right-edge, bottom-edge, corner)
+    struct TileSize { int w, h; };
+    TileSize unique_sizes[4];
+    int num_unique_sizes = 0;
+
     for (int ty = 0; ty < tiles_y; ty++) {
         for (int tx = 0; tx < tiles_x; tx++) {
-            // Progress callback
-            if (options->progress_cb) {
-                float progress = (float)((size_t)ty * tiles_x + tx) / total_tiles;
-                if (!options->progress_cb(progress, options->progress_user_data)) {
-                    free(converted_input);
-                    free(tile_input);
-                    free(tile_output);
-                    free(converted_tile_output);
-                    return UPSCALER_ERROR_PROGRESS_CANCELLED;
-                }
-            }
-
-            // Calculate tile boundaries with overlap
             int src_x = tx * (tile_w - overlap);
             int src_y = ty * (tile_h - overlap);
             int src_w = std::min(tile_w, W - src_x);
             int src_h = std::min(tile_h, H - src_y);
 
-            int dst_x = src_x * scale;
-            int dst_y = src_y * scale;
-            int dst_w = src_w * scale;
-            int dst_h = src_h * scale;
+            // Check if this size already exists
+            bool found = false;
+            for (int i = 0; i < num_unique_sizes; i++) {
+                if (unique_sizes[i].w == src_w && unique_sizes[i].h == src_h) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found && num_unique_sizes < 4) {
+                unique_sizes[num_unique_sizes++] = {src_w, src_h};
+            }
+        }
+    }
 
-            // Extract tile from input (NHWC format)
+    // Build graphs for each unique tile size
+    struct upscaler_tile_graph *tile_graphs = (struct upscaler_tile_graph *)calloc(num_unique_sizes, sizeof(struct upscaler_tile_graph));
+    if (!tile_graphs) {
+        free(converted_input);
+        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED, "Failed to allocate tile graphs");
+        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
+    for (int i = 0; i < num_unique_sizes; i++) {
+        upscaler_tile_graph_init(&tile_graphs[i]);
+        int result = upscaler_tile_graph_prepare(&tile_graphs[i], ctx, N, unique_sizes[i].h, unique_sizes[i].w, C, scale, options->scale_mode);
+        if (result != UPSCALER_SUCCESS) {
+            for (int j = 0; j <= i; j++) {
+                upscaler_tile_graph_free(&tile_graphs[j]);
+            }
+            free(tile_graphs);
+            free(converted_input);
+            return result;
+        }
+    }
+
+    // Initialize async slots (lightweight, no graphs yet)
+    struct upscaler_async_slot *slots = (struct upscaler_async_slot *)calloc(pipeline_depth, sizeof(struct upscaler_async_slot));
+    if (!slots) {
+        for (int i = 0; i < num_unique_sizes; i++) upscaler_tile_graph_free(&tile_graphs[i]);
+        free(tile_graphs);
+        free(converted_input);
+        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED, "Failed to allocate async slots");
+        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
+    for (int i = 0; i < pipeline_depth; i++) {
+        upscaler_async_slot_init(&slots[i], tile_input_count, model_output_size);
+    }
+
+    // Tile processing buffers
+    float *tile_input = (float *)malloc(tile_input_count * sizeof(float));
+    void *converted_tile_output = options->output_dtype == UPSCALER_DTYPE_FLOAT32
+        ? NULL : malloc(tile_output_count * output_element_size);
+    if (!tile_input || (converted_tile_output == NULL && options->output_dtype != UPSCALER_DTYPE_FLOAT32)) {
+        for (int i = 0; i < pipeline_depth; i++) upscaler_async_slot_free(&slots[i]);
+        free(slots);
+        for (int i = 0; i < num_unique_sizes; i++) upscaler_tile_graph_free(&tile_graphs[i]);
+        free(tile_graphs);
+        free(converted_input);
+        free(tile_input);
+        free(converted_tile_output);
+        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED, "Failed to allocate tile buffers");
+        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
+    // Helper to find graph index for a tile size
+    auto find_graph_idx = [&](int src_w, int src_h) -> int {
+        for (int i = 0; i < num_unique_sizes; i++) {
+            if (tile_graphs[i].src_w == src_w && tile_graphs[i].src_h == src_h) {
+                return i;
+            }
+        }
+        return -1;
+    };
+
+    // Process tiles with async pipeline (ring buffer producer-consumer)
+    int result = UPSCALER_SUCCESS;
+    int submit_idx = 0;   // Next tile to submit
+    int complete_idx = 0; // Next tile to complete/stitch
+
+    // Helper function to calculate tile coordinates and extract input
+    auto prepare_tile = [&](int tile_idx, float *tile_input, int *out_src_x, int *out_src_y,
+                           int *out_src_w, int *out_src_h, int *out_dst_x, int *out_dst_y,
+                           int *out_dst_w, int *out_dst_h) {
+        int tx = tile_idx % tiles_x;
+        int ty = tile_idx / tiles_x;
+        *out_src_x = tx * (tile_w - overlap);
+        *out_src_y = ty * (tile_h - overlap);
+        *out_src_w = std::min(tile_w, W - *out_src_x);
+        *out_src_h = std::min(tile_h, H - *out_src_y);
+        *out_dst_x = *out_src_x * scale;
+        *out_dst_y = *out_src_y * scale;
+        *out_dst_w = *out_src_w * scale;
+        *out_dst_h = *out_src_h * scale;
+
+        // Extract tile from input (NHWC format) - only if tile_input is not null
+        if (tile_input) {
             for (int n = 0; n < N; n++) {
                 for (int c = 0; c < C; c++) {
-                    for (int y = 0; y < src_h; y++) {
-                        for (int x = 0; x < src_w; x++) {
-                            size_t src_idx = ((size_t)n * H * W + (size_t)(src_y + y) * W + (size_t)(src_x + x)) * C + c;
-                            size_t dst_idx = ((size_t)n * src_h * src_w + (size_t)y * src_w + x) * C + c;
+                    for (int y = 0; y < *out_src_h; y++) {
+                        for (int x = 0; x < *out_src_w; x++) {
+                            size_t src_idx = ((size_t)n * H * W + (size_t)(*out_src_y + y) * W + (size_t)(*out_src_x + x)) * C + c;
+                            size_t dst_idx = ((size_t)n * (*out_src_h) * (*out_src_w) + (size_t)y * (*out_src_w) + x) * C + c;
                             tile_input[dst_idx] = float_input[src_idx];
                         }
                     }
                 }
             }
+        }
+    };
 
-            // Process tile using upscaler_process_ex (synchronous, handles all conversions)
-            int result = upscaler_process_ex(ctx, tile_input, N, src_h, src_w, C, tile_output, dst_h, dst_w, options->scale_mode);
-            if (result != UPSCALER_SUCCESS) {
-                free(converted_input);
-                free(tile_input);
-                free(tile_output);
-                free(converted_tile_output);
-                return result;
-            }
+    // Helper function to stitch a completed tile
+    auto stitch_tile = [&](int slot_idx, int tile_idx, int src_x, int src_y, int src_w, int src_h,
+                          int dst_x, int dst_y, int dst_w, int dst_h) -> int {
+        struct upscaler_async_slot *slot = &slots[slot_idx];
 
-            // Convert output dtype if needed
-            void *tile_output_data = tile_output;
-            if (converted_tile_output) {
-                upscaler_convert_output_from_float32(
-                    tile_output, converted_tile_output, N, dst_h, dst_w, out_C,
-                    options->output_dtype);
-                tile_output_data = converted_tile_output;
-            }
+        // Download output from GPU
+        int wait_result = upscaler_async_slot_wait_and_download(slot, ctx);
+        if (wait_result != UPSCALER_SUCCESS) {
+            return wait_result;
+        }
 
-            // Stitch tile to final output with overlap blending
-            // Calculate core region (central part of tile to avoid overlap artifacts)
-            int core_x_start = src_x;
-            int core_y_start = src_y;
-            int core_x_end = src_x + src_w;
-            int core_y_end = src_y + src_h;
+        // Convert output dtype if needed
+        void *tile_output_data = slot->output_buffer;
+        if (converted_tile_output) {
+            upscaler_convert_output_from_float32(
+                slot->output_buffer, converted_tile_output, N, dst_h, dst_w, out_C,
+                options->output_dtype);
+            tile_output_data = converted_tile_output;
+        }
 
-            if (tx > 0) {
-                int prev_x = (tx - 1) * (tile_w - overlap);
-                int prev_end = std::min(W, prev_x + tile_w);
-                core_x_start = (prev_end + src_x) / 2;
-            }
-            if (ty > 0) {
-                int prev_y = (ty - 1) * (tile_h - overlap);
-                int prev_end = std::min(H, prev_y + tile_h);
-                core_y_start = (prev_end + src_y) / 2;
-            }
-            if (tx + 1 < tiles_x) {
-                int next_x = (tx + 1) * (tile_w - overlap);
-                core_x_end = (core_x_end + next_x) / 2;
-            }
-            if (ty + 1 < tiles_y) {
-                int next_y = (ty + 1) * (tile_h - overlap);
-                core_y_end = (core_y_end + next_y) / 2;
-            }
+        int tx = tile_idx % tiles_x;
+        int ty = tile_idx / tiles_x;
 
-            // Clamp core region to valid tile bounds (in destination coordinates)
-            int core_tile_x_start = std::max(0, std::min((core_x_start - src_x) * scale, dst_w));
-            int core_tile_y_start = std::max(0, std::min((core_y_start - src_y) * scale, dst_h));
-            int core_tile_x_end = std::max(0, std::min((core_x_end - src_x) * scale, dst_w));
-            int core_tile_y_end = std::max(0, std::min((core_y_end - src_y) * scale, dst_h));
+        // Stitch tile to final output with overlap blending (same as sync version)
+        int core_x_start = src_x;
+        int core_y_start = src_y;
+        int core_x_end = src_x + src_w;
+        int core_y_end = src_y + src_h;
 
-            // Ensure valid ranges
-            if (core_tile_x_start >= core_tile_x_end || core_tile_y_start >= core_tile_y_end) {
-                continue;
-            }
+        if (tx > 0) {
+            int prev_x = (tx - 1) * (tile_w - overlap);
+            int prev_end = std::min(W, prev_x + tile_w);
+            core_x_start = (prev_end + src_x) / 2;
+        }
+        if (ty > 0) {
+            int prev_y = (ty - 1) * (tile_h - overlap);
+            int prev_end = std::min(H, prev_y + tile_h);
+            core_y_start = (prev_end + src_y) / 2;
+        }
+        if (tx + 1 < tiles_x) {
+            int next_x = (tx + 1) * (tile_w - overlap);
+            core_x_end = (core_x_end + next_x) / 2;
+        }
+        if (ty + 1 < tiles_y) {
+            int next_y = (ty + 1) * (tile_h - overlap);
+            core_y_end = (core_y_end + next_y) / 2;
+        }
 
-            size_t pixel_size = (size_t)out_C * output_element_size;
-            const char *tile_bytes = (const char *)tile_output_data;
-            char *output_bytes = (char *)output;
+        int core_tile_x_start = std::max(0, std::min((core_x_start - src_x) * scale, dst_w));
+        int core_tile_y_start = std::max(0, std::min((core_y_start - src_y) * scale, dst_h));
+        int core_tile_x_end = std::max(0, std::min((core_x_end - src_x) * scale, dst_w));
+        int core_tile_y_end = std::max(0, std::min((core_y_end - src_y) * scale, dst_h));
 
-            for (int n = 0; n < N; n++) {
-                for (int y = core_tile_y_start; y < core_tile_y_end; y++) {
-                    for (int x = core_tile_x_start; x < core_tile_x_end; x++) {
-                        size_t src_idx = ((size_t)n * dst_h + y) * dst_w + x;
-                        src_idx *= out_C;
-                        size_t dst_idx = ((size_t)n * out_H + dst_y + y) * out_W + dst_x + x;
-                        dst_idx *= out_C;
-                        memcpy(output_bytes + dst_idx * output_element_size,
-                               tile_bytes + src_idx * output_element_size,
-                               pixel_size);
-                    }
+        if (core_tile_x_start >= core_tile_x_end || core_tile_y_start >= core_tile_y_end) {
+            return UPSCALER_SUCCESS;
+        }
+
+        // Profile stitch (dtype conversion + memcpy)
+        double t0 = upscaler_profile_now_ms();
+        size_t pixel_size = (size_t)out_C * output_element_size;
+        const char *tile_bytes = (const char *)tile_output_data;
+        char *output_bytes = (char *)output;
+
+        for (int n = 0; n < N; n++) {
+            for (int y = core_tile_y_start; y < core_tile_y_end; y++) {
+                for (int x = core_tile_x_start; x < core_tile_x_end; x++) {
+                    size_t src_idx = ((size_t)n * dst_h + y) * dst_w + x;
+                    src_idx *= out_C;
+                    size_t dst_idx = ((size_t)n * out_H + dst_y + y) * out_W + dst_x + x;
+                    dst_idx *= out_C;
+                    memcpy(output_bytes + dst_idx * output_element_size,
+                           tile_bytes + src_idx * output_element_size,
+                           pixel_size);
                 }
             }
         }
+        upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
+
+        return UPSCALER_SUCCESS;
+    };
+
+    // Main pipeline loop: submit up to pipeline_depth tiles, then alternate submit/wait
+    while (complete_idx < (int)total_tiles) {
+        // Check for cancellation via progress callback (on submit)
+        if (options->progress_cb && submit_idx < (int)total_tiles) {
+            float progress = (float)submit_idx / total_tiles;
+            if (!options->progress_cb(progress, options->progress_user_data)) {
+                result = UPSCALER_ERROR_PROGRESS_CANCELLED;
+                break;
+            }
+        }
+
+        // Try to submit next tile if we haven't submitted all and there's a free slot
+        int slot_idx = submit_idx % pipeline_depth;
+        if (submit_idx < (int)total_tiles && !slots[slot_idx].in_flight) {
+            int src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h;
+            prepare_tile(submit_idx, tile_input, &src_x, &src_y, &src_w, &src_h, &dst_x, &dst_y, &dst_w, &dst_h);
+
+            // Assign the correct graph for this tile size
+            int graph_idx = find_graph_idx(src_w, src_h);
+            if (graph_idx < 0) {
+                result = UPSCALER_ERROR_GRAPH_BUILD_FAILED;
+                break;
+            }
+            slots[slot_idx].graph = &tile_graphs[graph_idx];
+
+            result = upscaler_async_slot_submit(&slots[slot_idx], ctx, tile_input, N, src_h, src_w, C);
+            if (result != UPSCALER_SUCCESS) break;
+
+            slots[slot_idx].tile_idx = submit_idx;
+            submit_idx++;
+            continue; // Try to submit more if possible
+        }
+
+        // If we can't submit (no free slot or all submitted), wait for the next tile to complete
+        if (complete_idx < (int)total_tiles) {
+            int wait_slot_idx = complete_idx % pipeline_depth;
+            struct upscaler_async_slot *wait_slot = &slots[wait_slot_idx];
+
+            // Wait for this slot if it's in flight
+            if (wait_slot->in_flight) {
+                int src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h;
+                prepare_tile(complete_idx, nullptr, &src_x, &src_y, &src_w, &src_h, &dst_x, &dst_y, &dst_w, &dst_h);
+
+                result = stitch_tile(wait_slot_idx, complete_idx, src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h);
+                if (result != UPSCALER_SUCCESS) break;
+            }
+            // If not in_flight, it means it was already completed (shouldn't happen in normal flow)
+            complete_idx++;
+        }
     }
 
+    // Drain any remaining in-flight tiles (handles cancellation/error paths)
+    if (result == UPSCALER_SUCCESS || result == UPSCALER_ERROR_PROGRESS_CANCELLED) {
+        // Wait for any remaining in-flight slots and stitch them
+        while (complete_idx < submit_idx) {
+            int wait_slot_idx = complete_idx % pipeline_depth;
+            struct upscaler_async_slot *wait_slot = &slots[wait_slot_idx];
+
+            if (wait_slot->in_flight) {
+                int src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h;
+                prepare_tile(complete_idx, nullptr, &src_x, &src_y, &src_w, &src_h, &dst_x, &dst_y, &dst_w, &dst_h);
+
+                int stitch_result = stitch_tile(wait_slot_idx, complete_idx, src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h);
+                if (stitch_result != UPSCALER_SUCCESS && result == UPSCALER_SUCCESS) {
+                    result = stitch_result;
+                }
+            }
+            complete_idx++;
+        }
+    }
+
+    // Set error for proper Python bindings error handling
+    if (result != UPSCALER_SUCCESS) {
+        const char *error_msg = "Unknown error";
+        switch (result) {
+            case UPSCALER_ERROR_PROGRESS_CANCELLED:
+                error_msg = "Operation cancelled by progress callback";
+                break;
+            case UPSCALER_ERROR_INVALID_ARGUMENT:
+                error_msg = "Invalid argument";
+                break;
+            case UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED:
+                error_msg = "Memory allocation failed";
+                break;
+            case UPSCALER_ERROR_GRAPH_BUILD_FAILED:
+                error_msg = "Graph build failed";
+                break;
+            case UPSCALER_ERROR_GRAPH_COMPUTE_FAILED:
+                error_msg = "Graph compute failed";
+                break;
+            case UPSCALER_ERROR_NOT_INITIALIZED:
+                error_msg = "Context not initialized";
+                break;
+            case UPSCALER_ERROR_NULL_POINTER:
+                error_msg = "Null pointer";
+                break;
+            case UPSCALER_ERROR_CHANNEL_MISMATCH:
+                error_msg = "Channel mismatch";
+                break;
+            default:
+                break;
+        }
+        upscaler_set_error(static_cast<upscaler_error_code>(result), "%s", error_msg);
+    }
+
+    // Cleanup
+    for (int i = 0; i < pipeline_depth; i++) {
+        upscaler_async_slot_free(&slots[i]);
+    }
+    free(slots);
+    for (int i = 0; i < num_unique_sizes; i++) {
+        upscaler_tile_graph_free(&tile_graphs[i]);
+    }
+    free(tile_graphs);
     free(converted_input);
     free(tile_input);
-    free(tile_output);
     free(converted_tile_output);
 
     upscaler_profile_finalize();
 
     // Final progress callback
-    if (options->progress_cb) {
+    if (options->progress_cb && result == UPSCALER_SUCCESS) {
         options->progress_cb(1.0f, options->progress_user_data);
     }
 
-    return UPSCALER_SUCCESS;
+    return result;
 }
 
 int upscaler_process(struct upscaler_context *ctx, const float *input, int N, int H, int W, int C, float *output) {
