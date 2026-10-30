@@ -60,13 +60,14 @@ void bind_structs(py::module_ &m) {
     // TilingConfig
     py::class_<TilingConfig>(m, "TilingConfig")
         .def(py::init<>())
-        .def(py::init<int, int, int, int>(), py::arg("tile_width") = 512,
+        .def(py::init<int, int, int, int, int>(), py::arg("tile_width") = 512,
              py::arg("tile_height") = 512, py::arg("tile_overlap") = 32,
-             py::arg("batch_size") = 1)
+             py::arg("batch_size") = 1, py::arg("pipeline_depth") = 2)
         .def_readwrite("tile_width", &TilingConfig::tile_width)
         .def_readwrite("tile_height", &TilingConfig::tile_height)
         .def_readwrite("tile_overlap", &TilingConfig::tile_overlap)
-        .def_readwrite("batch_size", &TilingConfig::batch_size);
+        .def_readwrite("batch_size", &TilingConfig::batch_size)
+        .def_readwrite("pipeline_depth", &TilingConfig::pipeline_depth);
 
     // ProcessOptions
     py::class_<ProcessOptions>(m, "ProcessOptions")

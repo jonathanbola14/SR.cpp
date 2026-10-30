@@ -238,6 +238,7 @@ void bind_config(py::module_ &m) {
         .def_readwrite("tile_height", &TilingDefaults::tile_height)
         .def_readwrite("tile_overlap", &TilingDefaults::tile_overlap)
         .def_readwrite("batch_size", &TilingDefaults::batch_size)
+        .def_readwrite("pipeline_depth", &TilingDefaults::pipeline_depth)
         .def("to_dict", &TilingDefaults::to_dict);
     
     // BackendConfig

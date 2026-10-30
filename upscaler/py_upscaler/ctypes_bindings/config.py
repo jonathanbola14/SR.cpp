@@ -43,6 +43,7 @@ class TilingDefaults:
     tile_height: int = 512
     tile_overlap: int = 32
     batch_size: int = 1
+    pipeline_depth: int = 2  # Async pipeline slots (1=serial, 2-4=async)
     
     def to_dict(self) -> Dict[str, int]:
         return asdict(self)
@@ -240,6 +241,8 @@ class UpscalerConfig:
             config.processing.tiling.tile_height = int(tile_height)
         if tile_overlap := os.environ.get("UPSCALER_TILE_OVERLAP"):
             config.processing.tiling.tile_overlap = int(tile_overlap)
+        if pipeline_depth := os.environ.get("UPSCALER_PIPELINE_DEPTH"):
+            config.processing.tiling.pipeline_depth = int(pipeline_depth)
         
         # Performance
         if num_threads := os.environ.get("UPSCALER_NUM_THREADS"):

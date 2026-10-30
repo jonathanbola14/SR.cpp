@@ -514,12 +514,16 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
                                         : sizeof(uint8_t);
     size_t model_output_size = (size_t)N * tile_w * tile_h * out_C * scale * scale * sizeof(float);
 
-    // Pipeline depth (default K=2, configurable via env for testing)
+    // Pipeline depth: from tiling config (if provided), else env var, else default K=2
     int pipeline_depth = 2;
-    const char *env_depth = getenv("UPSCALER_PIPELINE_DEPTH");
-    if (env_depth) {
-        int d = atoi(env_depth);
-        if (d >= 1 && d <= 4) pipeline_depth = d;
+    if (options->tiling && options->tiling->pipeline_depth > 0) {
+        pipeline_depth = options->tiling->pipeline_depth;
+    } else {
+        const char *env_depth = getenv("UPSCALER_PIPELINE_DEPTH");
+        if (env_depth) {
+            int d = atoi(env_depth);
+            if (d >= 1 && d <= 4) pipeline_depth = d;
+        }
     }
     if (pipeline_depth > (int)total_tiles) pipeline_depth = (int)total_tiles;
 

@@ -71,14 +71,17 @@ class TilingConfig(_ctypes.Structure):
         ("tile_height", ctypes.c_int),
         ("tile_overlap", ctypes.c_int),
         ("batch_size", ctypes.c_int),
+        ("pipeline_depth", ctypes.c_int),
     ]
 
     def __init__(self, tile_width: int = 512, tile_height: int = 512,
-                 tile_overlap: int = 32, batch_size: int = 1):
+                 tile_overlap: int = 32, batch_size: int = 1,
+                 pipeline_depth: int = 2):
         self.tile_width = tile_width
         self.tile_height = tile_height
         self.tile_overlap = tile_overlap
         self.batch_size = batch_size
+        self.pipeline_depth = pipeline_depth
 
     def to_dict(self) -> TilingConfigDict:
         return {
@@ -86,6 +89,7 @@ class TilingConfig(_ctypes.Structure):
             "tile_height": self.tile_height,
             "tile_overlap": self.tile_overlap,
             "batch_size": self.batch_size,
+            "pipeline_depth": self.pipeline_depth,
         }
 
 

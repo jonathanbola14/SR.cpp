@@ -20,11 +20,12 @@ with upscaler.Context() as ctx:
     
     print(img.dtype)
     
+    tile_size = 64
+    
     tiling = upscaler.TilingConfig(
-        tile_width=64,
-        tile_height=64,
+        tile_width=tile_size,
+        tile_height=tile_size,
         tile_overlap=16,
-        batch_size=2
     )
     
     def progress(p):

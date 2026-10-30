@@ -25,6 +25,7 @@ struct TilingDefaults {
     int tile_height = 512;
     int tile_overlap = 32;
     int batch_size = 1;
+    int pipeline_depth = 2;  // Async pipeline slots (1=serial, 2-4=async)
 
     py::dict to_dict() const {
         py::dict d;
@@ -32,6 +33,7 @@ struct TilingDefaults {
         d["tile_height"] = tile_height;
         d["tile_overlap"] = tile_overlap;
         d["batch_size"] = batch_size;
+        d["pipeline_depth"] = pipeline_depth;
         return d;
     }
 };

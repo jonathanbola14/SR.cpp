@@ -104,8 +104,9 @@ typedef struct {
 typedef struct {
   int tile_width;
   int tile_height;
-  int tile_overlap; // Overlap between tiles to avoid seams
-  int batch_size;   // Number of tiles to process in parallel
+  int tile_overlap;      // Overlap between tiles to avoid seams
+  int batch_size;        // Number of tiles to process in parallel (future use)
+  int pipeline_depth;    // Async pipeline slots (1=serial, 2-4=async overlap)
 } upscaler_tiling_config;
 
 // Default tiling configuration
@@ -114,6 +115,7 @@ static const upscaler_tiling_config UPSCALER_TILING_DEFAULT = {
     .tile_height = 512,
     .tile_overlap = 32,
     .batch_size = 1,
+    .pipeline_depth = 2,  // Default K=2 for async pipeline
 };
 
 // Processing options

@@ -79,9 +79,10 @@ struct TilingConfig {
     int tile_height = 512;
     int tile_overlap = 32;
     int batch_size = 1;
+    int pipeline_depth = 2;  // Async pipeline slots (1=serial, 2-4=async)
 
     operator upscaler_tiling_config() const {
-        return {tile_width, tile_height, tile_overlap, batch_size};
+        return {tile_width, tile_height, tile_overlap, batch_size, pipeline_depth};
     }
 };
 
