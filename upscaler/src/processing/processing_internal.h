@@ -1,0 +1,89 @@
+// Internal declarations shared by the processing translation units
+// (split out of processor.cpp). Not installed; not part of the public API.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "../../include/upscaler_internal.h"
+
+// ---- diagnostics.cpp ----
+struct upscaler_profile_data
+{
+    double build_ms = 0;
+    double galloc_ms = 0;
+    double weight_upload_ms = 0;
+    double input_upload_ms = 0;
+    double compute_ms = 0;
+    double output_download_ms = 0;
+    double stitch_ms = 0;
+    int tile_count = 0;
+};
+
+extern bool upscaler_profile_enabled;
+extern upscaler_profile_data g_profile_data;
+
+void upscaler_profile_init(void);
+double upscaler_profile_now_ms(void);
+void upscaler_profile_accum(double *field, double start_ms);
+void upscaler_profile_finalize(void);
+void upscaler_dat_debug_dump(struct ggml_cgraph *gf);
+
+// ---- convert.cpp ----
+void upscaler_nhwc_to_ggml(const float *input, float *output, int N, int H, int W, int C);
+void upscaler_ggml_to_nhwc(const float *input, float *output, int N, int H, int W, int C);
+bool upscaler_store_model_output(struct upscaler_context *ctx, struct ggml_tensor *output_tensor,
+                                 const float *model_output, const float *input, int N, int H,
+                                 int W, int C, int out_H, int out_W, float *output);
+
+// ---- tile_graph.cpp ----
+size_t upscaler_compute_context_size(const struct upscaler_context *ctx);
+
+// Pre-built graph for a specific tile size
+struct upscaler_tile_graph
+{
+    int src_w;
+    int src_h;
+    struct ggml_context *compute_ctx;
+    struct ggml_cgraph *graph;
+    struct ggml_tensor *input_tensor;
+    struct ggml_tensor *output_tensor;
+    ggml_backend_buffer_t weight_buffer;
+    struct ggml_gallocr *allocr;
+    struct ggml_backend_event *event;
+};
+
+void upscaler_tile_graph_init(struct upscaler_tile_graph *tg);
+void upscaler_tile_graph_free(struct upscaler_tile_graph *tg);
+int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_context *ctx,
+                                int N, int src_h, int src_w, int C, int scale,
+                                upscaler_scale_mode mode, int batch_size);
+
+// ---- async_pipeline.cpp ----
+// Per-slot resources for async pipeline (lightweight, borrows graphs)
+struct upscaler_async_slot
+{
+    float *input_buffer;               // NHWC float input for this tile (or batch)
+    void *output_buffer;               // Model output buffer (bytes, not float*)
+    float *batch_input_buffer;         // Accumulator for batched tiles
+    int tile_idx;                      // Current tile index being processed (-1 if free)
+    int batch_count;                   // Number of tiles accumulated in current batch
+    int batch_size;                    // Target batch size (from tiling config)
+    bool in_flight;                    // True if compute_async submitted, waiting for event
+    struct upscaler_tile_graph *graph; // Borrowed graph for this tile
+};
+
+void upscaler_async_slot_init(struct upscaler_async_slot *slot, size_t max_tile_input_size,
+                              size_t max_tile_output_size, int batch_size);
+void upscaler_async_slot_free(struct upscaler_async_slot *slot);
+int upscaler_async_slot_submit(struct upscaler_async_slot *slot, struct upscaler_context *ctx,
+                               const float *tile_input, int N, int src_h, int src_w, int C);
+int upscaler_async_slot_wait_and_download(struct upscaler_async_slot *slot,
+                                          struct upscaler_context *ctx);
+int upscaler_async_drain_all(struct upscaler_async_slot *slots, int num_slots,
+                             struct upscaler_context *ctx);
+
+// ---- tiling.cpp ----
+size_t upscaler_estimate_tile_memory(struct upscaler_context *ctx, int tw, int th, int scale,
+                                     upscaler_scale_mode mode);
+// upscaler_suggest_tiling is declared in upscaler.h (public API)

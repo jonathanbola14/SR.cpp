@@ -93,14 +93,9 @@ bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgra
 // Upload model weights to GPU backend (persistent weights - called once at model load)
 bool upscaler_upload_model_weights_to_gpu(struct upscaler_context *uctx);
 
-// Tile graph functions (for async pipeline with batch support)
-// Defined as static in processor.cpp:
-// struct upscaler_tile_graph;
-// void upscaler_tile_graph_init(struct upscaler_tile_graph *tg);
-// void upscaler_tile_graph_free(struct upscaler_tile_graph *tg);
-// int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_context *ctx,
-//                                 int N, int src_h, int src_w, int C, int scale,
-//                                 upscaler_scale_mode mode, int batch_size);
+// Tile graph functions (for async pipeline with batch support) live in
+// src/processing/{tile_graph,async_pipeline}.cpp and are declared in
+// src/processing/processing_internal.h
 
 // Data type conversion
 void upscaler_convert_input_to_float32(const void *input, float *output, int N, int H, int W, int C,

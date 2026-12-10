@@ -49,6 +49,15 @@ else()
 endif()
 
 # Upscaler library - both static and shared
+set(PROCESSING_SOURCES
+    src/processing/processor.cpp
+    src/processing/process_tiled.cpp
+    src/processing/tile_graph.cpp
+    src/processing/async_pipeline.cpp
+    src/processing/tiling.cpp
+    src/processing/convert.cpp
+    src/processing/diagnostics.cpp
+)
 set(GRAPH_COMMON
     src/processing/graph_common.cpp
 )
@@ -72,7 +81,7 @@ add_library(upscaler_static STATIC
     src/core/context_init.cpp
     ${GRAPH_COMMON}
     ${GRAPH_ARCHS}
-    src/processing/processor.cpp
+    ${PROCESSING_SOURCES}
     src/device/backend_manager.cpp
     src/device/device_manager.cpp
     src/utils/common_utils.cpp
@@ -83,7 +92,7 @@ add_library(upscaler_shared SHARED
     src/core/context_init.cpp
     ${GRAPH_COMMON}
     ${GRAPH_ARCHS}
-    src/processing/processor.cpp
+    ${PROCESSING_SOURCES}
     src/device/backend_manager.cpp
     src/device/device_manager.cpp
     src/utils/common_utils.cpp

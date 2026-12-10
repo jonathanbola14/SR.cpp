@@ -1,0 +1,136 @@
+// Pre-built compute graphs for tile processing
+#include <cstdlib>
+#include <cstring>
+
+#include "processing_internal.h"
+
+size_t upscaler_compute_context_size(const struct upscaler_context *ctx)
+{
+    const size_t graph_size =
+        ctx && ctx->model_type == UPSCALER_MODEL_DAT ? UPSCALER_DAT_GRAPH_SIZE : 8192;
+    return ggml_tensor_overhead() * graph_size + ggml_graph_overhead_custom(graph_size, false);
+}
+
+void upscaler_tile_graph_init(struct upscaler_tile_graph *tg)
+{
+    tg->src_w = 0;
+    tg->src_h = 0;
+    tg->compute_ctx = NULL;
+    tg->graph = NULL;
+    tg->input_tensor = NULL;
+    tg->output_tensor = NULL;
+    tg->weight_buffer = NULL;
+    tg->allocr = NULL;
+    tg->event = NULL;
+}
+
+void upscaler_tile_graph_free(struct upscaler_tile_graph *tg)
+{
+    if (tg->event)
+    {
+        ggml_backend_event_free(tg->event);
+        tg->event = NULL;
+    }
+    if (tg->allocr)
+    {
+        ggml_gallocr_free(tg->allocr);
+        tg->allocr = NULL;
+    }
+    if (tg->weight_buffer)
+    {
+        ggml_backend_buffer_free(tg->weight_buffer);
+        tg->weight_buffer = NULL;
+    }
+    if (tg->graph)
+    {
+        // graph is owned by compute_ctx
+        tg->graph = NULL;
+    }
+    if (tg->compute_ctx)
+    {
+        ggml_free(tg->compute_ctx);
+        tg->compute_ctx = NULL;
+    }
+    tg->src_w = 0;
+    tg->src_h = 0;
+}
+
+// Build graph for a specific tile size
+// batch_size: number of tiles to process in parallel (default 1)
+int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_context *ctx,
+                                       int N, int src_h, int src_w, int C, int scale,
+                                       upscaler_scale_mode mode, int batch_size)
+{
+    tg->src_w = src_w;
+    tg->src_h = src_h;
+
+    // Create compute context
+    double t0 = upscaler_profile_now_ms();
+    struct ggml_init_params params = {
+        .mem_size = upscaler_compute_context_size(ctx),
+        .mem_buffer = NULL,
+        .no_alloc = true,
+    };
+    tg->compute_ctx = ggml_init(params);
+    if (!tg->compute_ctx)
+    {
+        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
+    // Create input tensor with batch dimension for tile batching
+    // ggml layout: [width, height, channels, batch]
+    int tile_batch = (batch_size > 1) ? batch_size : N;
+    tg->input_tensor =
+        ggml_new_tensor_4d(tg->compute_ctx, GGML_TYPE_F32, src_w, src_h, C, tile_batch);
+    ggml_set_name(tg->input_tensor, "input");
+    ggml_set_input(tg->input_tensor);
+
+    // Build graph
+    tg->graph = upscaler_build_model_graph_runtime(ctx, tg->compute_ctx, tg->input_tensor,
+                                                   src_h * scale, src_w * scale, mode, tile_batch);
+    if (!tg->graph)
+    {
+        return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
+    }
+    upscaler_profile_accum(&g_profile_data.build_ms, t0);
+
+    // Allocate persistent buffer for weights/constants so gallocr does not reuse
+    // their memory for intermediate activations across tile runs.
+    if (!upscaler_alloc_weight_buffer(ctx, &tg->weight_buffer))
+    {
+        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
+    // Create allocator
+    t0 = upscaler_profile_now_ms();
+    tg->allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));
+    if (!tg->allocr || !ggml_gallocr_alloc_graph(tg->allocr, tg->graph))
+    {
+        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+    upscaler_profile_accum(&g_profile_data.galloc_ms, t0);
+
+    // Load model weights
+    t0 = upscaler_profile_now_ms();
+    if (!upscaler_load_model_weights(ctx, tg->graph))
+    {
+        return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
+    }
+    upscaler_profile_accum(&g_profile_data.weight_upload_ms, t0);
+
+    // Get output tensor
+    tg->output_tensor = ggml_graph_get_tensor(tg->graph, "output");
+    if (!tg->output_tensor)
+    {
+        return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+    }
+
+    // Create event for synchronization
+    ggml_backend_dev_t device = ggml_backend_get_device(ctx->backend);
+    if (device)
+    {
+        tg->event = ggml_backend_event_new(device);
+    }
+
+    return UPSCALER_SUCCESS;
+}
