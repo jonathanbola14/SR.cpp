@@ -3,7 +3,6 @@ IndentWidth: 4
 TabWidth: 4
 UseTab: Never
 BreakBeforeBraces: Allman
-AllowShortIfStatementsOnSingleLine: false
 IndentCaseLabels: true
 ColumnLimit: 100
 AccessModifierOffset: -4
@@ -30,4 +29,3 @@ SpacesInCStyleCastParentheses: false
 SpacesInContainerLiterals: true
 SpacesInParentheses: false
 SpacesInSquareBrackets: false
-Standard: Cpp17

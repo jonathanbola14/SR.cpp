@@ -51,13 +51,12 @@ classifiers = [
 dependencies = [
     "numpy>=1.21",
 ]
-optional-dependencies = {
-    "web": ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6"],
-    "gui": ["pillow>=9.0"],
-    "pybind11": ["pybind11>=2.10"],
-    "dev": ["pytest", "black", "mypy", "pytest-cov"],
-    "all": ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6", "pillow>=9.0", "pybind11>=2.10"],
-}
+[project.optional-dependencies]
+web = ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6"]
+gui = ["pillow>=9.0"]
+pybind11 = ["pybind11>=2.10"]
+dev = ["pytest", "black", "mypy", "pytest-cov"]
+all = ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6", "pillow>=9.0", "pybind11>=2.10"]
 dynamic = ["version"]
 
 [project.urls]
@@ -75,25 +74,6 @@ py_upscaler = "upscaler/py_upscaler"
 
 [tool.setuptools.package-data]
 "*" = ["*.pyi", "*.so", "*.dylib", "*.dll", "*.pyd"]
-
-[tool.setuptools.cmake]
-# Use CMake for building the C++ extension
-build-dir = "build"
-install-dir = "upscaler/py_upscaler"
-cmake-args = [
-    "-DBUILD_PYTHON=ON",
-    "-DUPSCALER_VULKAN=ON",
-    "-DUPSCALER_CUDA=OFF",
-    "-DUPSCALER_METAL=OFF",
-    "-DUPSCALER_OPENCL=OFF",
-    "-DUPSCALER_SYCL=OFF",
-]
-
-# Platform-specific configuration
-[tool.setuptools.platforms]
-linux = ["manylinux2014_x86_64", "manylinux2014_aarch64"]
-macos = ["macosx_11_0_arm64", "macosx_10_15_x86_64"]
-windows = ["win_amd64"]
 
 [tool.pytest.ini_options]
 testpaths = ["upscaler/py_upscaler"]
@@ -116,16 +96,22 @@ exclude = '''
   | buck-out
   | build
   | dist
-)/
+)
 '''
 
 [tool.mypy]
-python_version = "3.8"
+python_version = "3.10"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false
 ignore_missing_imports = true
 namespace_packages = true
+explicit_package_bases = true
+
+# Exclude external stubs with syntax issues
+exclude = [
+    ".*site-packages.*",
+]
 
 [tool.coverage.run]
 source = ["upscaler/py_upscaler"]

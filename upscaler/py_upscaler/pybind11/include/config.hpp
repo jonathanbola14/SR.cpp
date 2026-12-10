@@ -191,6 +191,16 @@ struct UpscalerConfig {
         
         return config;
     }
+
+    void apply_to_context() {
+        // Set log level
+        upscaler_set_log_level(log_level);
+        
+        // Set thread count
+        if (performance.num_threads > 0) {
+            upscaler_set_num_threads(performance.num_threads);
+        }
+    }
 };
 
 // Global config functions

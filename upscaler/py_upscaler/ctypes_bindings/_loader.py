@@ -1,6 +1,7 @@
 """
 Library loading logic for upscaler ctypes bindings.
 """
+
 import ctypes as _ctypes
 import os
 import sys
@@ -93,7 +94,12 @@ def setup_functions(lib: _ctypes.CDLL) -> None:
     lib.upscaler_init_from_file.restype = _ctypes.c_void_p
 
     # upscaler_context * upscaler_init_from_buffer(const void *data, size_t size, upscaler_backend_type backend, int device_id)
-    lib.upscaler_init_from_buffer.argtypes = [_ctypes.c_void_p, _ctypes.c_size_t, _ctypes.c_int, _ctypes.c_int]
+    lib.upscaler_init_from_buffer.argtypes = [
+        _ctypes.c_void_p,
+        _ctypes.c_size_t,
+        _ctypes.c_int,
+        _ctypes.c_int,
+    ]
     lib.upscaler_init_from_buffer.restype = _ctypes.c_void_p
 
     # upscaler_model_type upscaler_get_model_type(upscaler_context *ctx)
@@ -132,8 +138,11 @@ def setup_functions(lib: _ctypes.CDLL) -> None:
     lib.upscaler_process.argtypes = [
         _ctypes.c_void_p,
         _ctypes.POINTER(_ctypes.c_float),
-        _ctypes.c_int, _ctypes.c_int, _ctypes.c_int, _ctypes.c_int,
-        _ctypes.POINTER(_ctypes.c_float)
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.POINTER(_ctypes.c_float),
     ]
     lib.upscaler_process.restype = _ctypes.c_int
 
@@ -142,9 +151,14 @@ def setup_functions(lib: _ctypes.CDLL) -> None:
     lib.upscaler_process_ex.argtypes = [
         _ctypes.c_void_p,
         _ctypes.POINTER(_ctypes.c_float),
-        _ctypes.c_int, _ctypes.c_int, _ctypes.c_int, _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
         _ctypes.POINTER(_ctypes.c_float),
-        _ctypes.c_int, _ctypes.c_int, _ctypes.c_int
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
     ]
     lib.upscaler_process_ex.restype = _ctypes.c_int
 
@@ -153,20 +167,39 @@ def setup_functions(lib: _ctypes.CDLL) -> None:
     lib.upscaler_process_with_options.argtypes = [
         _ctypes.c_void_p,
         _ctypes.c_void_p,  # input
-        _ctypes.c_int, _ctypes.c_int, _ctypes.c_int, _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
         _ctypes.c_void_p,  # output
-        _ctypes.POINTER(ProcessOptions)
+        _ctypes.POINTER(ProcessOptions),
     ]
     lib.upscaler_process_with_options.restype = _ctypes.c_int
+
+    # int upscaler_suggest_tiling(upscaler_context *ctx, int width, int height,
+    #                             const upscaler_process_options *options, upscaler_tiling_config *out_tiling)
+    lib.upscaler_suggest_tiling.argtypes = [
+        _ctypes.c_void_p,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.POINTER(ProcessOptions),
+        _ctypes.POINTER(TilingConfig),
+    ]
+    lib.upscaler_suggest_tiling.restype = _ctypes.c_int
 
     # int upscaler_process_async(upscaler_context *ctx, const float *input, int N, int H, int W, int C,
     #                           float *output, int out_H, int out_W, upscaler_scale_mode mode)
     lib.upscaler_process_async.argtypes = [
         _ctypes.c_void_p,
         _ctypes.POINTER(_ctypes.c_float),
-        _ctypes.c_int, _ctypes.c_int, _ctypes.c_int, _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
         _ctypes.POINTER(_ctypes.c_float),
-        _ctypes.c_int, _ctypes.c_int, _ctypes.c_int
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
     ]
     lib.upscaler_process_async.restype = _ctypes.c_int
 
@@ -175,9 +208,12 @@ def setup_functions(lib: _ctypes.CDLL) -> None:
     lib.upscaler_process_async_with_options.argtypes = [
         _ctypes.c_void_p,
         _ctypes.c_void_p,  # input
-        _ctypes.c_int, _ctypes.c_int, _ctypes.c_int, _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
+        _ctypes.c_int,
         _ctypes.c_void_p,  # output
-        _ctypes.POINTER(ProcessOptions)
+        _ctypes.POINTER(ProcessOptions),
     ]
     lib.upscaler_process_async_with_options.restype = _ctypes.c_int
 
@@ -206,7 +242,11 @@ def setup_functions(lib: _ctypes.CDLL) -> None:
     lib.upscaler_print_info.restype = None
 
     # int upscaler_enumerate_devices(upscaler_backend_type backend_type, upscaler_device_info *devices, int max_devices)
-    lib.upscaler_enumerate_devices.argtypes = [_ctypes.c_int, _ctypes.POINTER(DeviceInfo), _ctypes.c_int]
+    lib.upscaler_enumerate_devices.argtypes = [
+        _ctypes.c_int,
+        _ctypes.POINTER(DeviceInfo),
+        _ctypes.c_int,
+    ]
     lib.upscaler_enumerate_devices.restype = _ctypes.c_int
 
     # int upscaler_get_default_device(upscaler_backend_type backend_type)

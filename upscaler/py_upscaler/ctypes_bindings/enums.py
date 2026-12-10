@@ -2,6 +2,7 @@
 Enum definitions for upscaler ctypes bindings.
 Enhanced with typing.Literal and TypedDict support for better type hints.
 """
+
 from __future__ import annotations
 from enum import IntEnum
 from typing import Literal, TypedDict, Dict, Any, Optional, Protocol
@@ -9,6 +10,7 @@ from typing import Literal, TypedDict, Dict, Any, Optional, Protocol
 
 class ErrorCode(IntEnum):
     """Error codes returned by upscaler functions."""
+
     SUCCESS = 0
     NULL_POINTER = -1
     INVALID_ARGUMENT = -2
@@ -36,16 +38,26 @@ class ErrorCode(IntEnum):
 
 # Literal types for type hints
 ErrorCodeLiteral = Literal[
-    "SUCCESS", "NULL_POINTER", "INVALID_ARGUMENT", "MODEL_LOAD_FAILED",
-    "BACKEND_INIT_FAILED", "GRAPH_BUILD_FAILED", "GRAPH_COMPUTE_FAILED",
-    "MEMORY_ALLOCATION_FAILED", "UNSUPPORTED_OPERATION", "NOT_INITIALIZED",
-    "CHANNEL_MISMATCH", "DIMENSION_MISMATCH", "TILE_PROCESSING_FAILED",
-    "PROGRESS_CANCELLED"
+    "SUCCESS",
+    "NULL_POINTER",
+    "INVALID_ARGUMENT",
+    "MODEL_LOAD_FAILED",
+    "BACKEND_INIT_FAILED",
+    "GRAPH_BUILD_FAILED",
+    "GRAPH_COMPUTE_FAILED",
+    "MEMORY_ALLOCATION_FAILED",
+    "UNSUPPORTED_OPERATION",
+    "NOT_INITIALIZED",
+    "CHANNEL_MISMATCH",
+    "DIMENSION_MISMATCH",
+    "TILE_PROCESSING_FAILED",
+    "PROGRESS_CANCELLED",
 ]
 
 
 class ModelType(IntEnum):
     """Supported model architectures."""
+
     UNKNOWN = 0
     REALESRGAN = 1
     ESRGAN = 2
@@ -73,13 +85,26 @@ class ModelType(IntEnum):
 
 # Literal types for type hints
 ModelTypeLiteral = Literal[
-    "UNKNOWN", "REALESRGAN", "ESRGAN", "WAIFU2X", "SWINIR", "SRVGG",
-    "HAT", "RCAN", "SRCNN", "BASICVSR", "ICONVSR", "SWIN2SR", "DAT", "CUSTOM"
+    "UNKNOWN",
+    "REALESRGAN",
+    "ESRGAN",
+    "WAIFU2X",
+    "SWINIR",
+    "SRVGG",
+    "HAT",
+    "RCAN",
+    "SRCNN",
+    "BASICVSR",
+    "ICONVSR",
+    "SWIN2SR",
+    "DAT",
+    "CUSTOM",
 ]
 
 
 class ScaleMode(IntEnum):
     """Scale/interpolation modes."""
+
     NEAREST = 0
     BILINEAR = 1
     BICUBIC = 2
@@ -100,6 +125,7 @@ ScaleModeLiteral = Literal["NEAREST", "BILINEAR", "BICUBIC"]
 
 class BackendType(IntEnum):
     """Backend types for acceleration."""
+
     AUTO = 0
     CPU = 1
     CUDA = 2
@@ -124,6 +150,7 @@ BackendTypeLiteral = Literal["AUTO", "CPU", "CUDA", "VULKAN", "METAL", "OPENCL",
 
 class DataType(IntEnum):
     """Data types for input/output tensors."""
+
     FLOAT32 = 0
     FLOAT16 = 1
     UINT8 = 2
@@ -145,6 +172,7 @@ DataTypeLiteral = Literal["FLOAT32", "FLOAT16", "UINT8"]
 # TypedDict for structured return types
 class DeviceInfoDict(TypedDict):
     """TypedDict for DeviceInfo.to_dict() return type."""
+
     device_id: int
     name: str
     description: str
@@ -156,6 +184,7 @@ class DeviceInfoDict(TypedDict):
 
 class ModelInfoDict(TypedDict):
     """TypedDict for ModelInfo.to_dict() return type."""
+
     model_type: int
     model_type_name: str
     scale_factor: int
@@ -172,6 +201,7 @@ class ModelInfoDict(TypedDict):
 
 class TilingConfigDict(TypedDict):
     """TypedDict for TilingConfig."""
+
     tile_width: int
     tile_height: int
     tile_overlap: int
@@ -180,6 +210,7 @@ class TilingConfigDict(TypedDict):
 
 class ProcessOptionsDict(TypedDict):
     """TypedDict for ProcessOptions."""
+
     scale_mode: int
     input_dtype: int
     output_dtype: int
@@ -191,6 +222,7 @@ class ProcessOptionsDict(TypedDict):
 # Callback protocol for progress callbacks
 class ProgressCallbackProtocol(Protocol):
     """Protocol for progress callback functions."""
+
     def __call__(self, progress: float) -> bool:
         """Return True to continue, False to cancel."""
         ...
@@ -199,10 +231,11 @@ class ProgressCallbackProtocol(Protocol):
 # Exception class (deprecated - use exceptions.UpscalerError instead)
 class UpscalerError(Exception):
     """Exception raised for upscaler errors.
-    
+
     .. deprecated:: 0.3.0
         Use exceptions.UpscalerError and specific exception classes instead.
     """
+
     def __init__(self, message: str, code: int = -1):
         super().__init__(message)
         self.code = code
@@ -217,7 +250,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
-    
+
     # Common array types
     Array1D = NDArray[Any]
     Array2D = NDArray[Any]
@@ -239,17 +272,32 @@ else:
 
 __all__ = [
     # Enums
-    "ErrorCode", "ModelType", "ScaleMode", "BackendType", "DataType",
+    "ErrorCode",
+    "ModelType",
+    "ScaleMode",
+    "BackendType",
+    "DataType",
     # Literals
-    "ErrorCodeLiteral", "ModelTypeLiteral", "ScaleModeLiteral", 
-    "BackendTypeLiteral", "DataTypeLiteral",
+    "ErrorCodeLiteral",
+    "ModelTypeLiteral",
+    "ScaleModeLiteral",
+    "BackendTypeLiteral",
+    "DataTypeLiteral",
     # TypedDicts
-    "DeviceInfoDict", "ModelInfoDict", "TilingConfigDict", "ProcessOptionsDict",
+    "DeviceInfoDict",
+    "ModelInfoDict",
+    "TilingConfigDict",
+    "ProcessOptionsDict",
     # Protocol
     "ProgressCallbackProtocol",
     # Exceptions
     "UpscalerError",
     # Array types
-    "Array1D", "Array2D", "Array3D", "Array4D",
-    "Float32Array", "Float16Array", "UInt8Array",
+    "Array1D",
+    "Array2D",
+    "Array3D",
+    "Array4D",
+    "Float32Array",
+    "Float16Array",
+    "UInt8Array",
 ]

@@ -3,16 +3,19 @@
 Test script for upscaler Python bindings.
 Tests both ctypes and pybind11 backends.
 """
+
 import sys
 import os
 import numpy as np
 from pathlib import Path
+import pytest
 
 # Add project root to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 try:
     import upscaler.py_upscaler as upscaler
+
     print(f"Using backend: {upscaler.__backend__}")
     print(f"Version: {upscaler.version()}")
     print(f"Version info: {upscaler.version_info()}")
@@ -21,13 +24,37 @@ except ImportError as e:
     sys.exit(1)
 
 
+@pytest.fixture(scope="session")
+def model_path():
+    """Fixture providing path to test model."""
+    build_dir = Path(__file__).parent.parent.parent / "build"
+    path = build_dir / "test_model.gguf"
+    if not path.exists():
+        pytest.skip(
+            f"Model not found: {path}. Run: ./upscaler/examples/create_test_model test_model.gguf"
+        )
+    return str(path)
+
+
+@pytest.fixture(scope="session")
+def lib_path():
+    """Fixture providing path to shared library."""
+    build_dir = Path(__file__).parent.parent.parent / "build"
+    path = build_dir / "upscaler" / "libupscaler.so"
+    if not path.exists():
+        pytest.skip(f"Library not found: {path}. Build the project first")
+    return str(path)
+
+
 def create_test_image(h=64, w=64, c=3) -> np.ndarray:
     """Create a test gradient image."""
     y, x = np.mgrid[0:h, 0:w]
     img = np.zeros((h, w, c), dtype=np.float32)
-    img[..., 0] = x / w        # Red gradient horizontal
-    img[..., 1] = y / h        # Green gradient vertical
-    img[..., 2] = (x + y) / (w + h)  # Blue diagonal
+    img[..., 0] = x / w  # Red gradient horizontal
+    if c >= 2:
+        img[..., 1] = y / h  # Green gradient vertical
+    if c >= 3:
+        img[..., 2] = (x + y) / (w + h)  # Blue diagonal
     return img
 
 
@@ -66,7 +93,9 @@ def test_enumerate_devices():
                 devices = upscaler.enumerate_devices(backend)
                 print(f"  {backend_name}: {len(devices)} device(s)")
                 for dev in devices:
-                    print(f"    Device {dev['device_id']}: {dev['name']} (mem: {dev['memory_free']}/{dev['memory_total']})")
+                    print(
+                        f"    Device {dev['device_id']}: {dev['name']} (mem: {dev['memory_free']}/{dev['memory_total']})"
+                    )
     except Exception as e:
         print(f"  Device enumeration failed: {e}")
 
@@ -91,7 +120,13 @@ def test_string_helpers():
 def test_ctypes_backend(model_path: str, lib_path: str = None):
     """Test ctypes backend directly."""
     print("\n=== Testing ctypes backend ===")
-    from upscaler.py_upscaler.ctypes_bindings import UpscalerContext, ScaleMode, BackendType, DataType, TilingConfig
+    from upscaler.py_upscaler.ctypes_bindings import (
+        UpscalerContext,
+        ScaleMode,
+        BackendType,
+        DataType,
+        TilingConfig,
+    )
 
     # Test with auto backend
     with UpscalerContext(lib_path) as ctx:
@@ -155,26 +190,34 @@ def test_ctypes_backend(model_path: str, lib_path: str = None):
                 tiling=tiling,
             )
             assert tiled_batch_uint8.shape == (
-                2, img.shape[0] * ctx.scale_factor, img.shape[1] * ctx.scale_factor, 3
+                2,
+                img.shape[0] * ctx.scale_factor,
+                img.shape[1] * ctx.scale_factor,
+                3,
             )
             assert tiled_batch_uint8.dtype == np.uint8
             assert np.allclose(
-                tiled_batch_uint8.mean(axis=(1, 2)), [[32, 128, 224], [224, 128, 32]],
+                tiled_batch_uint8.mean(axis=(1, 2)),
+                [[32, 128, 224], [224, 128, 32]],
                 atol=1,
             )
 
         # Test progress callback
         progress_values = []
+
         def progress_cb(p: float) -> bool:
             progress_values.append(p)
             return True
+
         out_progress = ctx.upscale_with_options(img, progress_callback=progress_cb)
         print(f"  Progress callback called {len(progress_values)} times")
         assert len(progress_values) > 0
 
         # Test dtype conversion (uint8 input/output)
         img_uint8 = (img * 255).astype(np.uint8)
-        out_uint8 = ctx.upscale_with_options(img_uint8, input_dtype=DataType.UINT8, output_dtype=DataType.UINT8)
+        out_uint8 = ctx.upscale_with_options(
+            img_uint8, input_dtype=DataType.UINT8, output_dtype=DataType.UINT8
+        )
         print(f"  uint8 input/output shape: {out_uint8.shape}, dtype: {out_uint8.dtype}")
         assert out_uint8.dtype == np.uint8
 
@@ -202,7 +245,15 @@ def test_pybind11_backend(model_path: str):
     """Test pybind11 backend directly."""
     print("\n=== Testing pybind11 backend ===")
     try:
-        from upscaler.py_upscaler._upscaler import Context, ScaleMode, BackendType, ModelType, ErrorCode, DataType, TilingConfig, ProcessOptions
+        from upscaler.py_upscaler.pybind11._upscaler import (
+            Context,
+            ScaleMode,
+            BackendType,
+            ModelType,
+            ErrorCode,
+            DataType,
+            TilingConfig,
+        )
     except ImportError:
         print("pybind11 module not available, skipping")
         return
@@ -251,29 +302,26 @@ def test_pybind11_backend(model_path: str):
         # Test upscale_with_options (tiling)
         print("Testing upscale_with_options (tiling)...")
         tiling = TilingConfig(tile_width=32, tile_height=32, tile_overlap=8)
-        options = ProcessOptions()
-        options.tiling = tiling
-        out_tiled = ctx.upscale_with_options(img, options)
+        out_tiled = ctx.upscale_with_options(img, tiling=tiling)
         print(f"  Tiled output shape: {out_tiled.shape}")
         assert out_tiled.shape == (128, 128, 3)
 
         # Test progress callback
         progress_values = []
+
         def progress_cb(p: float) -> bool:
             progress_values.append(p)
             return True
-        options = ProcessOptions()
-        options.progress_callback = progress_cb
-        out_progress = ctx.upscale_with_options(img, options)
+
+        out_progress = ctx.upscale_with_options(img, progress_callback=progress_cb)
         print(f"  Progress callback called {len(progress_values)} times")
         assert len(progress_values) > 0
 
         # Test dtype conversion (uint8)
         img_uint8 = (img * 255).astype(np.uint8)
-        options = ProcessOptions()
-        options.input_dtype = DataType.UINT8
-        options.output_dtype = DataType.UINT8
-        out_uint8 = ctx.upscale_with_options(img_uint8, options)
+        out_uint8 = ctx.upscale_with_options(
+            img_uint8, input_dtype=DataType.UINT8, output_dtype=DataType.UINT8
+        )
         print(f"  uint8 input/output shape: {out_uint8.shape}, dtype: {out_uint8.dtype}")
         assert out_uint8.dtype == np.uint8
 
@@ -304,9 +352,9 @@ def test_unified_api(model_path: str):
     # Context manager usage
     with upscaler.Context() as ctx:
         ctx.load_model(model_path)
-        model_type = ctx.get_model_type() if hasattr(ctx, 'get_model_type') else ctx.model_type_name
-        scale = ctx.get_scale_factor() if hasattr(ctx, 'get_scale_factor') else ctx.scale_factor
-        backend = ctx.get_backend_name() if hasattr(ctx, 'get_backend_name') else ctx.backend_name
+        model_type = ctx.get_model_type() if hasattr(ctx, "get_model_type") else ctx.model_type_name
+        scale = ctx.get_scale_factor() if hasattr(ctx, "get_scale_factor") else ctx.scale_factor
+        backend = ctx.get_backend_name() if hasattr(ctx, "get_backend_name") else ctx.backend_name
         print(f"Model: {model_type}")
         print(f"Scale: {scale}x")
         print(f"Backend: {backend}")
@@ -323,18 +371,10 @@ def test_unified_api(model_path: str):
     assert out.shape == (64, 64, 3)
 
     # Test one-shot with options (if available)
-    if hasattr(upscaler, 'upscale_image_with_options'):
+    if hasattr(upscaler, "upscale_image_with_options"):
         try:
-            if upscaler.__backend__ == "pybind11":
-                from upscaler.py_upscaler._upscaler import TilingConfig, ProcessOptions
-                tiling = TilingConfig(tile_width=32, tile_height=32, tile_overlap=8)
-                options = ProcessOptions()
-                options.tiling = tiling
-                out = upscaler.upscale_image_with_options(model_path, img, options)
-            else:
-                from upscaler.py_upscaler.ctypes_bindings import TilingConfig
-                tiling = TilingConfig(tile_width=32, tile_height=32, tile_overlap=8)
-                out = upscaler.upscale_image_with_options(model_path, img, tiling=tiling)
+            tiling = upscaler.TilingConfig(tile_width=32, tile_height=32, tile_overlap=8)
+            out = upscaler.upscale_image_with_options(model_path, img, tiling=tiling)
             print(f"One-shot with tiling: {out.shape}")
         except Exception as e:
             print(f"One-shot with options failed: {e}")
@@ -419,6 +459,7 @@ def test_pil_integration():
     print("\n=== Testing PIL integration ===")
     try:
         from upscaler.py_upscaler.ctypes_bindings import load_image, save_image, upscale_file
+
         print("PIL integration available")
         # Note: We don't actually test file I/O here to avoid needing test files
         print("PIL integration: PASSED (functions available)")
@@ -430,33 +471,37 @@ def test_config_system():
     """Test configuration system."""
     print("\n=== Testing config system ===")
     try:
-        from upscaler.py_upscaler.ctypes_bindings import UpscalerConfig, TilingDefaults, BackendConfig
-        
+        from upscaler.py_upscaler.ctypes_bindings import (
+            UpscalerConfig,
+            TilingDefaults,
+            BackendConfig,
+        )
+
         # Test default config
         config = UpscalerConfig()
         print(f"Default config: {config.to_dict()}")
-        
+
         # Test custom config
         config = UpscalerConfig(
             backend=BackendConfig(
                 preferred_backends=[upscaler.BackendType.VULKAN, upscaler.BackendType.CPU],
-                device_id=0
+                device_id=0,
             ),
             processing=upscaler.ProcessingConfig(
                 scale_mode=upscaler.ScaleMode.BILINEAR,
-                tiling=TilingDefaults(tile_width=256, tile_height=256, tile_overlap=16)
-            )
+                tiling=TilingDefaults(tile_width=256, tile_height=256, tile_overlap=16),
+            ),
         )
         print(f"Custom config: {config.to_dict()}")
-        
+
         # Test from_dict
         config2 = UpscalerConfig.from_dict(config.to_dict())
         print(f"Round-trip config: {config2.to_dict()}")
-        
+
         # Test get_config
         global_config = upscaler.get_config()
         print(f"Global config loaded: {global_config.log_level}")
-        
+
         print("Config system: PASSED")
     except Exception as e:
         print(f"Config system test failed: {e}")
@@ -467,23 +512,30 @@ def test_exceptions():
     print("\n=== Testing exception hierarchy ===")
     try:
         from upscaler.py_upscaler.ctypes_bindings.exceptions import (
-            UpscalerError, ModelLoadError, BackendError, ProcessingError,
-            CancellationError, DeviceError, ChannelMismatchError,
-            DimensionMismatchError, TileProcessingError, create_exception_from_code
+            UpscalerError,
+            ModelLoadError,
+            BackendError,
+            ProcessingError,
+            CancellationError,
+            DeviceError,
+            ChannelMismatchError,
+            DimensionMismatchError,
+            TileProcessingError,
+            create_exception_from_code,
         )
-        
+
         # Test creating exceptions
         exc = ModelLoadError("Failed to load model", model_path="test.gguf")
         print(f"ModelLoadError: {exc}")
         print(f"  Context: {exc.context}")
         print(f"  Suggestion: {exc.suggestion}")
-        
+
         exc = ChannelMismatchError("Channel mismatch", expected=3, got=1)
         print(f"ChannelMismatchError: {exc}")
-        
+
         exc = create_exception_from_code("Test error", upscaler.ErrorCode.CHANNEL_MISMATCH)
         print(f"Created from code: {type(exc).__name__}")
-        
+
         print("Exception hierarchy: PASSED")
     except Exception as e:
         print(f"Exception hierarchy test failed: {e}")
@@ -494,17 +546,22 @@ def test_type_hints():
     print("\n=== Testing type hints ===")
     try:
         from upscaler.py_upscaler.ctypes_bindings.enums import (
-            ModelTypeLiteral, BackendTypeLiteral, ScaleModeLiteral, DataTypeLiteral,
-            DeviceInfoDict, ModelInfoDict, TilingConfigDict
+            ModelTypeLiteral,
+            BackendTypeLiteral,
+            ScaleModeLiteral,
+            DataTypeLiteral,
+            DeviceInfoDict,
+            ModelInfoDict,
+            TilingConfigDict,
         )
-        
+
         # Test Literal types
         model: ModelTypeLiteral = "REALESRGAN"
         backend: BackendTypeLiteral = "VULKAN"
         scale: ScaleModeLiteral = "BICUBIC"
         dtype: DataTypeLiteral = "FLOAT32"
         print(f"  Literals: {model}, {backend}, {scale}, {dtype}")
-        
+
         # Test TypedDict (structural typing)
         dev_info: DeviceInfoDict = {
             "device_id": 0,
@@ -513,51 +570,10 @@ def test_type_hints():
             "memory_free": 1024,
             "memory_total": 8192,
             "backend_type": 3,
-            "backend_name": "VULKAN"
+            "backend_name": "VULKAN",
         }
         print(f"  DeviceInfoDict: {dev_info}")
-        
+
         print("Type hints: PASSED")
     except Exception as e:
         print(f"Type hints test failed: {e}")
-
-
-def main():
-    # Find model and library
-    script_dir = Path(__file__).parent
-    build_dir = script_dir.parent.parent / "build"
-    model_path = build_dir / "test_model.gguf"
-    lib_path = build_dir / "upscaler" / "libupscaler.so"
-
-    if not model_path.exists():
-        print(f"Model not found: {model_path}")
-        print("Run: ./upscaler/examples/create_test_model test_model.gguf")
-        sys.exit(1)
-
-    if not lib_path.exists():
-        print(f"Library not found: {lib_path}")
-        print("Build the project first")
-        sys.exit(1)
-
-    print(f"Model: {model_path}")
-    print(f"Library: {lib_path}")
-
-    # Run tests
-    test_enumerate_devices()
-    test_string_helpers()
-    test_ctypes_backend(str(model_path), str(lib_path))
-    test_pybind11_backend(str(model_path))
-    test_unified_api(str(model_path))
-    test_error_handling(str(model_path))
-    test_thread_settings()
-    test_log_level()
-    test_pil_integration()
-    test_config_system()
-    test_exceptions()
-    test_type_hints()
-
-    print("\n=== ALL TESTS PASSED ===")
-
-
-if __name__ == "__main__":
-    main()

@@ -1,13 +1,15 @@
-#include "../../include/upscaler_internal.h"
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "../../include/upscaler_internal.h"
 
 // Thread-local error storage
 thread_local upscaler_error_code g_last_error = UPSCALER_SUCCESS;
 thread_local char g_last_error_msg[1024] = {0};
 
-void upscaler_set_error(upscaler_error_code code, const char *fmt, ...) {
+void upscaler_set_error(upscaler_error_code code, const char *fmt, ...)
+{
     g_last_error = code;
     va_list args;
     va_start(args, fmt);
@@ -15,77 +17,97 @@ void upscaler_set_error(upscaler_error_code code, const char *fmt, ...) {
     va_end(args);
 }
 
-void upscaler_clear_error(void) {
+void upscaler_clear_error(void)
+{
     g_last_error = UPSCALER_SUCCESS;
     g_last_error_msg[0] = '\0';
 }
 
-struct upscaler_context *upscaler_init_common_context(void) {
-    struct upscaler_context *ctx = (struct upscaler_context *)calloc(1, sizeof(struct upscaler_context));
-    if (ctx) {
+struct upscaler_context *upscaler_init_common_context(void)
+{
+    struct upscaler_context *ctx =
+        (struct upscaler_context *)calloc(1, sizeof(struct upscaler_context));
+    if (ctx)
+    {
         ctx->compute_ctx_dirty = true;
     }
     return ctx;
 }
 
-upscaler_model_type upscaler_get_model_type(struct upscaler_context *ctx) {
-    if (!ctx) {
+upscaler_model_type upscaler_get_model_type(struct upscaler_context *ctx)
+{
+    if (!ctx)
+    {
         upscaler_set_error(UPSCALER_ERROR_NULL_POINTER, "Context is NULL");
         return UPSCALER_MODEL_UNKNOWN;
     }
     return ctx->model_type;
 }
 
-int upscaler_get_scale_factor(struct upscaler_context *ctx) {
-    if (!ctx) {
+int upscaler_get_scale_factor(struct upscaler_context *ctx)
+{
+    if (!ctx)
+    {
         upscaler_set_error(UPSCALER_ERROR_NULL_POINTER, "Context is NULL");
         return 0;
     }
     return ctx->scale_factor;
 }
 
-int upscaler_get_input_channels(struct upscaler_context *ctx) {
-    if (!ctx) {
+int upscaler_get_input_channels(struct upscaler_context *ctx)
+{
+    if (!ctx)
+    {
         upscaler_set_error(UPSCALER_ERROR_NULL_POINTER, "Context is NULL");
         return 0;
     }
     return ctx->input_channels;
 }
 
-int upscaler_get_output_channels(struct upscaler_context *ctx) {
-    if (!ctx) {
+int upscaler_get_output_channels(struct upscaler_context *ctx)
+{
+    if (!ctx)
+    {
         upscaler_set_error(UPSCALER_ERROR_NULL_POINTER, "Context is NULL");
         return 0;
     }
     return ctx->output_channels;
 }
 
-const char *upscaler_get_backend_name(struct upscaler_context *ctx) {
-    if (!ctx) {
+const char *upscaler_get_backend_name(struct upscaler_context *ctx)
+{
+    if (!ctx)
+    {
         upscaler_set_error(UPSCALER_ERROR_NULL_POINTER, "Context is NULL");
         return NULL;
     }
     return upscaler_get_backend_name_from_ggml(ctx->backend);
 }
 
-upscaler_backend_type upscaler_get_backend_type(struct upscaler_context *ctx) {
-    if (!ctx) {
+upscaler_backend_type upscaler_get_backend_type(struct upscaler_context *ctx)
+{
+    if (!ctx)
+    {
         upscaler_set_error(UPSCALER_ERROR_NULL_POINTER, "Context is NULL");
         return UPSCALER_BACKEND_AUTO;
     }
     return ctx->backend_type;
 }
 
-int upscaler_get_device_id(struct upscaler_context *ctx) {
-    if (!ctx) {
+int upscaler_get_device_id(struct upscaler_context *ctx)
+{
+    if (!ctx)
+    {
         upscaler_set_error(UPSCALER_ERROR_NULL_POINTER, "Context is NULL");
         return -1;
     }
     return ctx->device_id;
 }
 
-void upscaler_get_model_info(struct upscaler_context *ctx, upscaler_model_info *info) {
-    if (!ctx || !info) {
+void upscaler_get_model_info(struct upscaler_context *ctx, upscaler_model_info *info)
+{
+    if (!ctx || !info)
+    {
         upscaler_set_error(UPSCALER_ERROR_NULL_POINTER, "Context or info is NULL");
         return;
     }
@@ -102,21 +124,30 @@ void upscaler_get_model_info(struct upscaler_context *ctx, upscaler_model_info *
     info->model_size_bytes = ctx->model_size_bytes;
 }
 
-void upscaler_free(struct upscaler_context *ctx) {
-    if (!ctx) return;
+void upscaler_free(struct upscaler_context *ctx)
+{
+    if (!ctx)
+        return;
 
-    if (ctx->async_pending && ctx->backend) {
+    if (ctx->async_pending && ctx->backend)
+    {
         ggml_backend_synchronize(ctx->backend);
     }
     free(ctx->async_input_copy);
-    if (ctx->async_event) {
+    if (ctx->async_event)
+    {
         ggml_backend_event_free(ctx->async_event);
     }
-    if (ctx->allocr) ggml_gallocr_free(ctx->allocr);
-    if (ctx->backend) ggml_backend_free(ctx->backend);
-    if (ctx->compute_ctx) ggml_free(ctx->compute_ctx);
-    if (ctx->model_ctx) ggml_free(ctx->model_ctx);
-    if (ctx->gguf_ctx) gguf_free(ctx->gguf_ctx);
+    if (ctx->allocr)
+        ggml_gallocr_free(ctx->allocr);
+    if (ctx->backend)
+        ggml_backend_free(ctx->backend);
+    if (ctx->compute_ctx)
+        ggml_free(ctx->compute_ctx);
+    if (ctx->model_ctx)
+        ggml_free(ctx->model_ctx);
+    if (ctx->gguf_ctx)
+        gguf_free(ctx->gguf_ctx);
 
     free(ctx);
 }

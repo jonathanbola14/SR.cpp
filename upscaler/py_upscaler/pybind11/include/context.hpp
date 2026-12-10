@@ -16,6 +16,7 @@
 
 #include "enums.hpp"
 #include "structs.hpp"
+#include "config.hpp"
 
 namespace py = pybind11;
 using namespace py::literals;
@@ -76,6 +77,18 @@ public:
             throw std::runtime_error("Failed to load model from buffer - " +
                                      std::string(upscaler_get_last_error_message()));
         }
+    }
+
+    // Create context from configuration object (free function for better pybind11 export)
+    static PyUpscalerContext create_from_config(const UpscalerConfig &config) {
+        PyUpscalerContext ctx;
+        // Apply configuration
+        upscaler_set_log_level(config.log_level);
+        if (config.performance.num_threads > 0) {
+            upscaler_set_num_threads(config.performance.num_threads);
+        }
+        // Note: Backend and model loading must be done separately by user
+        return ctx;
     }
 
     ModelType get_model_type() const {
@@ -228,8 +241,8 @@ public:
         ScaleMode scale_mode = ScaleMode::BICUBIC,
         DataType input_dtype = DataType::FLOAT32,
         DataType output_dtype = DataType::FLOAT32,
-        py::object tiling = py::none(),
-        py::function progress_callback = py::none(),
+        const TilingConfig *tiling = nullptr,
+        py::object progress_callback = py::none(),
         py::tuple out_shape = py::tuple()
     ) {
         if (!ctx_)
@@ -303,14 +316,19 @@ public:
 
         upscaler_tiling_config c_tiling;
         bool has_tiling = false;
-        if (!tiling.is_none()) {
-            c_tiling = static_cast<upscaler_tiling_config>(tiling.cast<TilingConfig>());
+        if (tiling) {
+            c_tiling = static_cast<upscaler_tiling_config>(*tiling);
             c_options.tiling = &c_tiling;
             has_tiling = true;
         }
 
         // Progress callback
+        // NOTE: use py::object + cast to py::function here (not py::function as the
+        // parameter type) because pybind11 >= 3 rejects None for py::function
+        // parameters, which also breaks the default value py::none().
+        py::function progress_cb_holder;
         if (!progress_callback.is_none()) {
+            progress_cb_holder = progress_callback.cast<py::function>();
             c_options.progress_cb = [](float progress, void *user_data) -> int {
                 auto *callback = static_cast<py::function *>(user_data);
                 try {
@@ -320,7 +338,7 @@ public:
                     return 0; // Cancel on exception
                 }
             };
-            c_options.progress_user_data = const_cast<py::function *>(&progress_callback);
+            c_options.progress_user_data = &progress_cb_holder;
         }
 
         // Call upscaler with options
@@ -521,21 +539,29 @@ inline py::array upscale_image_with_options_func(
     DataType input_dtype = DataType::FLOAT32,
     DataType output_dtype = DataType::FLOAT32,
     py::object tiling = py::none(),
-    py::function progress_callback = py::none(),
+    py::object progress_callback = py::none(),
     py::tuple out_shape = py::tuple(),
     BackendType backend = BackendType::AUTO, int device_id = -1) {
     PyUpscalerContext ctx;
     ctx.load_model(model_path, backend, device_id);
 
+    // Convert tiling py::object to pointer if provided
+    const TilingConfig *tiling_ptr = nullptr;
+    TilingConfig tiling_local;
+    if (!tiling.is_none()) {
+        tiling_local = tiling.cast<TilingConfig>();
+        tiling_ptr = &tiling_local;
+    }
+
     // Dispatch based on input dtype
     py::buffer_info buf = input.request();
     if (buf.format == py::format_descriptor<float>::format()) {
-        return ctx.upscale_with_options(input.cast<py::array_t<float>>(), scale_mode, input_dtype, output_dtype, tiling, progress_callback, out_shape);
+        return ctx.upscale_with_options(input.cast<py::array_t<float>>(), scale_mode, input_dtype, output_dtype, tiling_ptr, progress_callback, out_shape);
     } else if (buf.format == py::format_descriptor<uint8_t>::format()) {
-        return ctx.upscale_with_options(input.cast<py::array_t<uint8_t>>(), scale_mode, input_dtype, output_dtype, tiling, progress_callback, out_shape);
+        return ctx.upscale_with_options(input.cast<py::array_t<uint8_t>>(), scale_mode, input_dtype, output_dtype, tiling_ptr, progress_callback, out_shape);
     } else if (buf.format == py::format_descriptor<uint16_t>::format()) {
         // Treat uint16 as float16
-        return ctx.upscale_with_options(input.cast<py::array_t<uint16_t>>(), scale_mode, input_dtype, output_dtype, tiling, progress_callback, out_shape);
+        return ctx.upscale_with_options(input.cast<py::array_t<uint16_t>>(), scale_mode, input_dtype, output_dtype, tiling_ptr, progress_callback, out_shape);
     }
 
     throw std::runtime_error("Unsupported input dtype: " +

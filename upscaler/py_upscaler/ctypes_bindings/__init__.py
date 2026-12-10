@@ -2,6 +2,7 @@
 ctypes bindings for upscaler library.
 No compilation required - uses dynamic library loading.
 """
+
 from __future__ import annotations
 
 # Enums
@@ -26,8 +27,13 @@ from .enums import (
     # Protocol
     ProgressCallbackProtocol,
     # Array types
-    Array1D, Array2D, Array3D, Array4D,
-    Float32Array, Float16Array, UInt8Array,
+    Array1D,
+    Array2D,
+    Array3D,
+    Array4D,
+    Float32Array,
+    Float16Array,
+    UInt8Array,
 )
 
 # Structs
@@ -119,8 +125,13 @@ __all__ = [
     # Protocol
     "ProgressCallbackProtocol",
     # Array types
-    "Array1D", "Array2D", "Array3D", "Array4D",
-    "Float32Array", "Float16Array", "UInt8Array",
+    "Array1D",
+    "Array2D",
+    "Array3D",
+    "Array4D",
+    "Float32Array",
+    "Float16Array",
+    "UInt8Array",
     # Structs
     "DeviceInfo",
     "ModelInfo",

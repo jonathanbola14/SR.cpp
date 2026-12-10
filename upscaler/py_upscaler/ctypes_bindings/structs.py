@@ -1,6 +1,7 @@
 """
 ctypes Structure definitions for upscaler bindings.
 """
+
 from __future__ import annotations
 import ctypes
 from typing import Optional, Dict, Any
@@ -23,8 +24,8 @@ class DeviceInfo(_ctypes.Structure):
     def to_dict(self) -> DeviceInfoDict:
         return {
             "device_id": self.device_id,
-            "name": self.name.decode('utf-8').rstrip('\x00'),
-            "description": self.description.decode('utf-8').rstrip('\x00'),
+            "name": self.name.decode("utf-8").rstrip("\x00"),
+            "description": self.description.decode("utf-8").rstrip("\x00"),
             "memory_free": self.memory_free,
             "memory_total": self.memory_total,
             "backend_type": self.backend_type,
@@ -54,10 +55,10 @@ class ModelInfo(_ctypes.Structure):
             "scale_factor": self.scale_factor,
             "input_channels": self.input_channels,
             "output_channels": self.output_channels,
-            "architecture": self.architecture.decode('utf-8').rstrip('\x00'),
-            "author": self.author.decode('utf-8').rstrip('\x00'),
-            "description": self.description.decode('utf-8').rstrip('\x00'),
-            "version": self.version.decode('utf-8').rstrip('\x00'),
+            "architecture": self.architecture.decode("utf-8").rstrip("\x00"),
+            "author": self.author.decode("utf-8").rstrip("\x00"),
+            "description": self.description.decode("utf-8").rstrip("\x00"),
+            "version": self.version.decode("utf-8").rstrip("\x00"),
             "parameter_count": self.parameter_count,
             "model_size_bytes": self.model_size_bytes,
             "model_size_mb": self.model_size_bytes / (1024 * 1024),
@@ -74,9 +75,14 @@ class TilingConfig(_ctypes.Structure):
         ("pipeline_depth", ctypes.c_int),
     ]
 
-    def __init__(self, tile_width: int = 512, tile_height: int = 512,
-                 tile_overlap: int = 32, batch_size: int = 1,
-                 pipeline_depth: int = 2):
+    def __init__(
+        self,
+        tile_width: int = 512,
+        tile_height: int = 512,
+        tile_overlap: int = 32,
+        batch_size: int = 1,
+        pipeline_depth: int = 2,
+    ):
         self.tile_width = tile_width
         self.tile_height = tile_height
         self.tile_overlap = tile_overlap
@@ -107,7 +113,7 @@ class ProcessOptions(_ctypes.Structure):
         ("progress_cb", PROGRESS_CALLBACK),
         ("progress_user_data", ctypes.c_void_p),
     ]
-    
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "scale_mode": self.scale_mode,

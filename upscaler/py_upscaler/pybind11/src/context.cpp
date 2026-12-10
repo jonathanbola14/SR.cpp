@@ -7,6 +7,22 @@
 
 namespace py = pybind11;
 
+// Module-level function to create context from config (avoids static method binding issues)
+PyUpscalerContext create_context_from_config(
+    int log_level,
+    int num_threads,
+    int backend_type,
+    int device_id
+) {
+    PyUpscalerContext ctx;
+    upscaler_set_log_level(log_level);
+    if (num_threads > 0) {
+        upscaler_set_num_threads(num_threads);
+    }
+    // Note: Backend and model loading must be done separately by user
+    return ctx;
+}
+
 void bind_context(py::module_ &m) {
     // Main class
     py::class_<PyUpscalerContext>(m, "Context")
@@ -32,7 +48,22 @@ void bind_context(py::module_ &m) {
              "Upscale image. Input: (H,W,C) or (N,H,W,C) float32 [0,1]. Returns "
              "upscaled array.")
         .def("upscale_with_options",
-              &PyUpscalerContext::upscale_with_options,
+              [](PyUpscalerContext& self,
+                 const py::array& input,
+                 ScaleMode scale_mode,
+                 DataType input_dtype,
+                 DataType output_dtype,
+                 py::object tiling,
+                 py::object progress_callback,
+                 py::tuple out_shape) {
+                  const TilingConfig* tiling_ptr = nullptr;
+                  TilingConfig tiling_local;
+                  if (!tiling.is_none()) {
+                      tiling_local = tiling.cast<TilingConfig>();
+                      return self.upscale_with_options(input, scale_mode, input_dtype, output_dtype, &tiling_local, progress_callback, out_shape);
+                  }
+                  return self.upscale_with_options(input, scale_mode, input_dtype, output_dtype, nullptr, progress_callback, out_shape);
+              },
               py::arg("input"),
               py::arg("scale_mode") = ScaleMode::BICUBIC,
               py::arg("input_dtype") = DataType::FLOAT32,
@@ -65,6 +96,14 @@ void bind_context(py::module_ &m) {
     m.def("get_default_device", &PyUpscalerContext::get_default_device,
           py::arg("backend_type") = BackendType::AUTO,
           "Get default device for a backend type");
+
+    // Module-level function to create context from config (avoids static method binding issues)
+    m.def("from_config", &create_context_from_config,
+          py::arg("log_level") = 2,
+          py::arg("num_threads") = 0,
+          py::arg("backend_type") = BackendType::AUTO,
+          py::arg("device_id") = -1,
+          "Create a context from configuration parameters");
 
     m.def("set_num_threads", &PyUpscalerContext::set_num_threads,
           py::arg("num_threads"), "Set number of threads for CPU backend");

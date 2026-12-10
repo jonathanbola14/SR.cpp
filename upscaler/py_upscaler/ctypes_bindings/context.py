@@ -1,6 +1,7 @@
 """
 Main UpscalerContext class for ctypes bindings.
 """
+
 from __future__ import annotations
 import ctypes as _ctypes
 import numpy as np
@@ -11,17 +12,35 @@ from pathlib import Path
 from typing import Optional, Tuple, List, Union, Callable, Any, Dict, TYPE_CHECKING
 
 from .enums import (
-    ErrorCode, ModelType, ScaleMode, BackendType, DataType,
-    ModelTypeLiteral, BackendTypeLiteral, ScaleModeLiteral, DataTypeLiteral,
-    DeviceInfoDict, ModelInfoDict, TilingConfigDict,
-    Array3D, Array4D, Float32Array
+    ErrorCode,
+    ModelType,
+    ScaleMode,
+    BackendType,
+    DataType,
+    ModelTypeLiteral,
+    BackendTypeLiteral,
+    ScaleModeLiteral,
+    DataTypeLiteral,
+    DeviceInfoDict,
+    ModelInfoDict,
+    TilingConfigDict,
+    Array3D,
+    Array4D,
+    Float32Array,
 )
 from .structs import DeviceInfo, ModelInfo, TilingConfig, ProcessOptions, PROGRESS_CALLBACK
 from ._loader import load_library, setup_functions
 from .exceptions import (
-    UpscalerError, ModelLoadError, BackendError, ProcessingError,
-    CancellationError, DeviceError, ChannelMismatchError, DimensionMismatchError,
-    TileProcessingError, create_exception_from_code
+    UpscalerError,
+    ModelLoadError,
+    BackendError,
+    ProcessingError,
+    CancellationError,
+    DeviceError,
+    ChannelMismatchError,
+    DimensionMismatchError,
+    TileProcessingError,
+    create_exception_from_code,
 )
 
 if TYPE_CHECKING:
@@ -103,13 +122,13 @@ class UpscalerContext:
             error_code = self._lib.upscaler_get_last_error()
             error_msg = self._lib.upscaler_get_last_error_message()
             if error_msg:
-                error_msg = error_msg.decode('utf-8')
+                error_msg = error_msg.decode("utf-8")
             else:
                 error_msg = "Unknown error"
-            
+
             # Add context if provided
             ctx = context or {}
-            
+
             # Create appropriate exception based on error code
             exc = create_exception_from_code(error_msg, error_code, context=ctx)
             raise exc
@@ -118,7 +137,7 @@ class UpscalerContext:
         self,
         model_path: Union[str, Path, bytes],
         backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
-        device_id: int = -1
+        device_id: int = -1,
     ) -> bool:
         """Load a GGUF model from file.
 
@@ -136,13 +155,15 @@ class UpscalerContext:
         if isinstance(model_path, Path):
             model_path = str(model_path)
         if isinstance(model_path, str):
-            model_path = model_path.encode('utf-8')
+            model_path = model_path.encode("utf-8")
 
         self._ctx = self._lib.upscaler_init_from_file(model_path, backend, device_id)
         if not self._ctx:
             self._check_error(
                 ErrorCode.MODEL_LOAD_FAILED,
-                context={"model_path": str(model_path) if isinstance(model_path, bytes) else model_path}
+                context={
+                    "model_path": str(model_path) if isinstance(model_path, bytes) else model_path
+                },
             )
         return True
 
@@ -150,7 +171,7 @@ class UpscalerContext:
         self,
         data: bytes,
         backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
-        device_id: int = -1
+        device_id: int = -1,
     ) -> bool:
         """Load a GGUF model from memory buffer.
 
@@ -168,8 +189,7 @@ class UpscalerContext:
         self._ctx = self._lib.upscaler_init_from_buffer(data, len(data), backend, device_id)
         if not self._ctx:
             self._check_error(
-                ErrorCode.MODEL_LOAD_FAILED,
-                context={"source": "buffer", "size": len(data)}
+                ErrorCode.MODEL_LOAD_FAILED, context={"source": "buffer", "size": len(data)}
             )
         return True
 
@@ -212,7 +232,7 @@ class UpscalerContext:
         if not self._ctx:
             raise UpscalerError("No model loaded", ErrorCode.NOT_INITIALIZED)
         name = self._lib.upscaler_get_backend_name(self._ctx)
-        return name.decode('utf-8') if name else "unknown"
+        return name.decode("utf-8") if name else "unknown"
 
     @property
     def backend_type(self) -> int:
@@ -246,7 +266,7 @@ class UpscalerContext:
         self,
         image: Union[Array3D, Array4D, Float32Array],
         scale_mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
-        out_shape: Optional[Tuple[int, int]] = None
+        out_shape: Optional[Tuple[int, int]] = None,
     ) -> Union[Array3D, Array4D]:
         """Upscale an image.
 
@@ -280,8 +300,7 @@ class UpscalerContext:
             squeeze_output = False
         else:
             raise DimensionMismatchError(
-                f"Input must be 3D (H,W,C) or 4D (N,H,W,C), got {image.ndim}D",
-                got=image.shape
+                f"Input must be 3D (H,W,C) or 4D (N,H,W,C), got {image.ndim}D", got=image.shape
             )
 
         N, H, W, C = image.shape
@@ -290,7 +309,7 @@ class UpscalerContext:
             raise ChannelMismatchError(
                 f"Input channels ({C}) != model input channels ({self.input_channels})",
                 expected=self.input_channels,
-                got=C
+                got=C,
             )
 
         # Determine output size
@@ -313,17 +332,14 @@ class UpscalerContext:
         # Install Ctrl+C handler and reset cancel flag
         _reset_cancel_flag()
         _install_sigint_handler()
-        
+
         try:
             # Call upscaler
             if out_shape is None:
-                result = self._lib.upscaler_process(
-                    self._ctx, input_ptr, N, H, W, C, output_ptr
-                )
+                result = self._lib.upscaler_process(self._ctx, input_ptr, N, H, W, C, output_ptr)
             else:
                 result = self._lib.upscaler_process_ex(
-                    self._ctx, input_ptr, N, H, W, C, output_ptr,
-                    out_H, out_W, scale_mode
+                    self._ctx, input_ptr, N, H, W, C, output_ptr, out_H, out_W, scale_mode
                 )
         finally:
             # Always restore original handler
@@ -333,12 +349,39 @@ class UpscalerContext:
         if _check_cancel_requested():
             raise CancellationError("Operation cancelled by user (Ctrl+C)")
 
-        self._check_error(result, context={"input_shape": image.shape, "output_shape": output_arr.shape})
+        self._check_error(
+            result, context={"input_shape": image.shape, "output_shape": output_arr.shape}
+        )
 
         if squeeze_output:
             output_arr = output_arr[0]
 
         return output_arr
+
+    def suggest_tiling(
+        self,
+        width: int,
+        height: int,
+        scale_mode: ScaleMode = ScaleMode.BICUBIC,
+    ) -> TilingConfig:
+        """Suggest optimal tiling configuration for the given image dimensions and device memory."""
+        if not self._ctx:
+            raise UpscalerError(ErrorCode.NOT_INITIALIZED, "Context not initialized")
+
+        options = ProcessOptions(
+            scale_mode=int(scale_mode),
+            input_dtype=int(DataType.FLOAT32),
+            output_dtype=int(DataType.FLOAT32),
+            tiling=None,
+            progress_cb=_ctypes.cast(None, PROGRESS_CALLBACK),
+            progress_user_data=None,
+        )
+        out_tiling = TilingConfig()
+        result = self._lib.upscaler_suggest_tiling(
+            self._ctx, int(width), int(height), _ctypes.byref(options), _ctypes.byref(out_tiling)
+        )
+        self._check_error(result)
+        return out_tiling
 
     def upscale_with_options(
         self,
@@ -348,7 +391,7 @@ class UpscalerContext:
         output_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
         tiling: Optional[TilingConfig] = None,
         progress_callback: Optional[Callable[[float], bool]] = None,
-        out_shape: Optional[Tuple[int, int]] = None
+        out_shape: Optional[Tuple[int, int]] = None,
     ) -> Union[Array3D, Array4D]:
         """Upscale an image with full options (tiling, progress callbacks, dtype conversion).
 
@@ -382,8 +425,7 @@ class UpscalerContext:
             squeeze_output = False
         else:
             raise DimensionMismatchError(
-                f"Input must be 3D (H,W,C) or 4D (N,H,W,C), got {image.ndim}D",
-                got=image.shape
+                f"Input must be 3D (H,W,C) or 4D (N,H,W,C), got {image.ndim}D", got=image.shape
             )
 
         N, H, W, C = image.shape
@@ -392,7 +434,7 @@ class UpscalerContext:
             raise ChannelMismatchError(
                 f"Input channels ({C}) != model input channels ({self.input_channels})",
                 expected=self.input_channels,
-                got=C
+                got=C,
             )
 
         # Determine output size
@@ -412,7 +454,9 @@ class UpscalerContext:
         elif output_dtype == DataType.UINT8:
             output_arr = np.zeros((N, out_H, out_W, out_C), dtype=np.uint8)
         else:
-            raise UpscalerError(f"Unsupported output dtype: {output_dtype}", ErrorCode.INVALID_ARGUMENT)
+            raise UpscalerError(
+                f"Unsupported output dtype: {output_dtype}", ErrorCode.INVALID_ARGUMENT
+            )
 
         # Prepare input array - ensure correct dtype for C call
         if input_dtype == DataType.FLOAT32:
@@ -425,24 +469,31 @@ class UpscalerContext:
             else:
                 input_arr = np.ascontiguousarray((np.clip(image, 0, 1) * 255).astype(np.uint8))
         else:
-            raise UpscalerError(f"Unsupported input dtype: {input_dtype}", ErrorCode.INVALID_ARGUMENT)
+            raise UpscalerError(
+                f"Unsupported input dtype: {input_dtype}", ErrorCode.INVALID_ARGUMENT
+            )
 
         # Setup tiling config if provided
         tiling_ptr = None
         if tiling is not None:
-            c_tiling = TilingConfig(tiling.tile_width, tiling.tile_height,
-                                    tiling.tile_overlap, tiling.batch_size,
-                                    tiling.pipeline_depth)
+            c_tiling = TilingConfig(
+                tiling.tile_width,
+                tiling.tile_height,
+                tiling.tile_overlap,
+                tiling.batch_size,
+                tiling.pipeline_depth,
+            )
             tiling_ptr = _ctypes.pointer(c_tiling)
 
         # Setup progress callback if provided
         progress_cb = None
         if progress_callback is not None:
+
             def c_progress_cb(progress: float, user_data) -> int:
                 # Check for Ctrl+C FIRST - before calling user callback
                 if _check_cancel_requested():
                     return 0  # Cancel immediately
-                
+
                 try:
                     result = progress_callback(progress)
                     # Also check after user callback returns
@@ -455,6 +506,7 @@ class UpscalerContext:
                     return 0
                 except Exception:
                     return 0  # Cancel on other errors
+
             self._progress_callback = PROGRESS_CALLBACK(c_progress_cb)
             progress_cb = self._progress_callback
 
@@ -475,7 +527,7 @@ class UpscalerContext:
         # Install Ctrl+C handler and reset cancel flag
         _reset_cancel_flag()
         _install_sigint_handler()
-        
+
         try:
             # Call upscaler with options
             result = self._lib.upscaler_process_with_options(
@@ -494,8 +546,8 @@ class UpscalerContext:
             context={
                 "input_shape": image.shape,
                 "output_shape": output_arr.shape,
-                "tiling": tiling.to_dict() if tiling else None
-            }
+                "tiling": tiling.to_dict() if tiling else None,
+            },
         )
 
         if squeeze_output:
@@ -503,11 +555,38 @@ class UpscalerContext:
 
         return output_arr
 
+    def suggest_tiling(
+        self,
+        width: int,
+        height: int,
+        scale_mode: ScaleMode = ScaleMode.BICUBIC,
+    ) -> TilingConfig:
+        """Suggest optimal tiling configuration for the given image dimensions and device memory."""
+        if not self._ctx:
+            raise UpscalerError(ErrorCode.NOT_INITIALIZED, "Context not initialized")
+
+        options = ProcessOptions(
+            scale_mode=int(scale_mode),
+            input_dtype=int(DataType.FLOAT32),
+            output_dtype=int(DataType.FLOAT32),
+            tiling=None,
+            progress_cb=_ctypes.cast(None, PROGRESS_CALLBACK),
+            progress_user_data=None,
+        )
+        out_tiling = TilingConfig()
+        result = self._lib.upscaler_suggest_tiling(
+            self._ctx, int(width), int(height), _ctypes.byref(options), _ctypes.byref(out_tiling)
+        )
+        self._check_error(result)
+        return out_tiling
+
+        return output_arr
+
     def upscale_async(
         self,
         image: Union[Array3D, Array4D, Float32Array],
         scale_mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
-        out_shape: Optional[Tuple[int, int]] = None
+        out_shape: Optional[Tuple[int, int]] = None,
     ) -> Union[Array3D, Array4D]:
         """Start async upscale operation. Call wait() to get result.
 
@@ -539,8 +618,7 @@ class UpscalerContext:
             squeeze_output = False
         else:
             raise DimensionMismatchError(
-                f"Input must be 3D (H,W,C) or 4D (N,H,W,C), got {image.ndim}D",
-                got=image.shape
+                f"Input must be 3D (H,W,C) or 4D (N,H,W,C), got {image.ndim}D", got=image.shape
             )
 
         N, H, W, C = image.shape
@@ -549,7 +627,7 @@ class UpscalerContext:
             raise ChannelMismatchError(
                 f"Input channels ({C}) != model input channels ({self.input_channels})",
                 expected=self.input_channels,
-                got=C
+                got=C,
             )
 
         # Determine output size
@@ -573,12 +651,11 @@ class UpscalerContext:
         # Install Ctrl+C handler and reset cancel flag
         _reset_cancel_flag()
         _install_sigint_handler()
-        
+
         try:
             # Call async upscaler
             result = self._lib.upscaler_process_async(
-                self._ctx, input_ptr, N, H, W, C, output_ptr,
-                out_H, out_W, scale_mode
+                self._ctx, input_ptr, N, H, W, C, output_ptr, out_H, out_W, scale_mode
             )
         finally:
             # Always restore original handler
@@ -599,16 +676,17 @@ class UpscalerContext:
         output_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
         tiling: Optional[TilingConfig] = None,
         progress_callback: Optional[Callable[[float], bool]] = None,
-        out_shape: Optional[Tuple[int, int]] = None
+        out_shape: Optional[Tuple[int, int]] = None,
     ) -> Union[Array3D, Array4D]:
         """Start async upscale with full options. Call wait() to get result.
-        
+
         Note: Currently uses sync implementation internally. True async with options
         requires more complex state management in the C library.
         """
         # For now, delegate to sync version (full async with options would need more complex state management)
-        return self.upscale_with_options(image, scale_mode, input_dtype, output_dtype,
-                                         tiling, progress_callback, out_shape)
+        return self.upscale_with_options(
+            image, scale_mode, input_dtype, output_dtype, tiling, progress_callback, out_shape
+        )
 
     def wait(self) -> Union[Array3D, Array4D]:
         """Wait for async operation to complete and return result."""
@@ -618,7 +696,7 @@ class UpscalerContext:
         # Install Ctrl+C handler for wait
         _reset_cancel_flag()
         _install_sigint_handler()
-        
+
         try:
             result = self._lib.upscaler_wait(self._ctx)
         finally:
@@ -654,16 +732,14 @@ class UpscalerContext:
 
     @classmethod
     def from_config(
-        cls,
-        config: "UpscalerConfig",
-        lib_path: Optional[str] = None
+        cls, config: "UpscalerConfig", lib_path: Optional[str] = None
     ) -> "UpscalerContext":
         """Create a context from a configuration object.
-        
+
         Args:
             config: UpscalerConfig instance
             lib_path: Optional path to library
-            
+
         Returns:
             Configured UpscalerContext instance
         """
@@ -721,15 +797,17 @@ class UpscalerContext:
         """Get library version string."""
         lib = UpscalerContext._get_lib()
         ver = lib.upscaler_version()
-        return ver.decode('utf-8') if ver else "unknown"
+        return ver.decode("utf-8") if ver else "unknown"
 
     @staticmethod
     def version_info() -> Tuple[int, int, int]:
         """Get library version as (major, minor, patch)."""
         lib = UpscalerContext._get_lib()
-        return (lib.upscaler_version_major(),
-                lib.upscaler_version_minor(),
-                lib.upscaler_version_patch())
+        return (
+            lib.upscaler_version_major(),
+            lib.upscaler_version_minor(),
+            lib.upscaler_version_patch(),
+        )
 
     def __enter__(self):
         return self
@@ -739,7 +817,7 @@ class UpscalerContext:
 
     def close(self):
         """Free the upscaler context."""
-        if hasattr(self, '_ctx') and self._ctx:
+        if hasattr(self, "_ctx") and self._ctx:
             self._lib.upscaler_free(self._ctx)
             self._ctx = None
 

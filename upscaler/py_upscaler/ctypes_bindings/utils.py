@@ -1,15 +1,23 @@
 """
 Utility functions for ctypes bindings (image I/O, convenience functions).
 """
+
 from __future__ import annotations
 import numpy as np
 from pathlib import Path
 from typing import Union, Optional, Tuple, Callable, List
 
 from .enums import (
-    ErrorCode, ModelType, ScaleMode, BackendType, DataType,
-    ScaleModeLiteral, BackendTypeLiteral, DataTypeLiteral,
-    Array3D, Array4D
+    ErrorCode,
+    ModelType,
+    ScaleMode,
+    BackendType,
+    DataType,
+    ScaleModeLiteral,
+    BackendTypeLiteral,
+    DataTypeLiteral,
+    Array3D,
+    Array4D,
 )
 from .structs import TilingConfig
 from .context import UpscalerContext
@@ -24,7 +32,7 @@ def upscale_image(
     out_shape: Optional[Tuple[int, int]] = None,
     lib_path: Optional[str] = None,
     backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
-    device_id: int = -1
+    device_id: int = -1,
 ) -> Union[Array3D, Array4D]:
     """One-shot upscale function.
 
@@ -60,19 +68,21 @@ def upscale_image_with_options(
     out_shape: Optional[Tuple[int, int]] = None,
     lib_path: Optional[str] = None,
     backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
-    device_id: int = -1
+    device_id: int = -1,
 ) -> Union[Array3D, Array4D]:
     """One-shot upscale function with full options."""
     with UpscalerContext(lib_path) as upscaler:
         upscaler.load_model(model_path, backend, device_id)
-        return upscaler.upscale_with_options(image, scale_mode, input_dtype, output_dtype,
-                                             tiling, progress_callback, out_shape)
+        return upscaler.upscale_with_options(
+            image, scale_mode, input_dtype, output_dtype, tiling, progress_callback, out_shape
+        )
 
 
 # PIL Image support
 def _try_import_pil():
     try:
         from PIL import Image
+
         return Image
     except ImportError:
         return None
@@ -83,7 +93,7 @@ def load_image(path: Union[str, Path]) -> np.ndarray:
     Image = _try_import_pil()
     if Image is None:
         raise UpscalerError("Pillow not installed. Install with: pip install pillow")
-    img = Image.open(path).convert('RGB')
+    img = Image.open(path).convert("RGB")
     return np.array(img, dtype=np.float32) / 255.0
 
 
@@ -103,7 +113,7 @@ def upscale_file(
     scale_mode: int = ScaleMode.BICUBIC,
     lib_path: Optional[str] = None,
     backend: int = BackendType.AUTO,
-    device_id: int = -1
+    device_id: int = -1,
 ) -> np.ndarray:
     """Load image from file, upscale, and save to file.
 
@@ -120,6 +130,8 @@ def upscale_file(
         Upscaled image as numpy array
     """
     img = load_image(input_path)
-    out = upscale_image(model_path, img, scale_mode, lib_path=lib_path, backend=backend, device_id=device_id)
+    out = upscale_image(
+        model_path, img, scale_mode, lib_path=lib_path, backend=backend, device_id=device_id
+    )
     save_image(output_path, out)
     return out

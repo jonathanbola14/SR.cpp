@@ -1,6 +1,7 @@
 """
 upscaler Python package - unified interface for ctypes and pybind11 bindings.
 """
+
 import os
 import sys
 
@@ -11,14 +12,18 @@ _BINDING = os.environ.get("UPSCALER_BINDING", "ctypes").lower()
 if _BINDING == "pybind11":
     try:
         from .pybind11 import *
+
         __binding__ = "pybind11"
     except ImportError as e:
         import warnings
+
         warnings.warn(f"pybind11 binding not available ({e}), falling back to ctypes")
         from .ctypes_bindings import *
+
         __binding__ = "ctypes"
 else:
     from .ctypes_bindings import *
+
     __binding__ = "ctypes"
 
 __all__ = [
@@ -43,8 +48,13 @@ __all__ = [
     # Protocol
     "ProgressCallbackProtocol",
     # Array types
-    "Array1D", "Array2D", "Array3D", "Array4D",
-    "Float32Array", "Float16Array", "UInt8Array",
+    "Array1D",
+    "Array2D",
+    "Array3D",
+    "Array4D",
+    "Float32Array",
+    "Float16Array",
+    "UInt8Array",
     # Structs
     "DeviceInfo",
     "ModelInfo",

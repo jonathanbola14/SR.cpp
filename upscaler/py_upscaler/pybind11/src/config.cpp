@@ -282,6 +282,9 @@ void bind_config(py::module_ &m) {
         .def_readwrite("model_directory", &UpscalerConfig::model_directory)
         .def_readwrite("auto_load_model", &UpscalerConfig::auto_load_model)
         .def("to_dict", &UpscalerConfig::to_dict)
+        .def("apply_to_context", [](UpscalerConfig &self) {
+            self.apply_to_context();
+        }, "Apply configuration globally (log level, thread count)")
         .def_static("from_dict", &UpscalerConfig::from_dict)
         .def_static("load_from_file", [](const std::string &path) -> std::optional<UpscalerConfig> {
             return load_config_from_file(path);

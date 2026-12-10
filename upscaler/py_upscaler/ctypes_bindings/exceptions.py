@@ -1,31 +1,32 @@
 """
 Unified exception hierarchy for upscaler Python bindings.
 """
+
 from typing import Optional, Any, Dict
 from .enums import ErrorCode
 
 
 class UpscalerError(Exception):
     """Base exception for all upscaler errors."""
-    
+
     def __init__(
         self,
         message: str,
         code: int = ErrorCode.NULL_POINTER,
         context: Optional[Dict[str, Any]] = None,
-        suggestion: Optional[str] = None
+        suggestion: Optional[str] = None,
     ):
         super().__init__(message)
         self.code = code
         self.context = context or {}
         self.suggestion = suggestion
-    
+
     def __str__(self) -> str:
         parts = [f"UpscalerError({ErrorCode.name_of(self.code)}): {super().__str__()}"]
         if self.suggestion:
             parts.append(f"Suggestion: {self.suggestion}")
         return " | ".join(parts)
-    
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "error": self.__class__.__name__,
@@ -39,13 +40,13 @@ class UpscalerError(Exception):
 
 class ModelLoadError(UpscalerError):
     """Error loading a model file."""
-    
+
     def __init__(
         self,
         message: str,
         model_path: Optional[str] = None,
         code: int = ErrorCode.MODEL_LOAD_FAILED,
-        **kwargs
+        **kwargs,
     ):
         context = {"model_path": model_path} if model_path else {}
         context.update(kwargs.get("context", {}))
@@ -58,14 +59,14 @@ class ModelLoadError(UpscalerError):
 
 class BackendError(UpscalerError):
     """Error initializing or using a backend."""
-    
+
     def __init__(
         self,
         message: str,
         backend: Optional[str] = None,
         device_id: Optional[int] = None,
         code: int = ErrorCode.BACKEND_INIT_FAILED,
-        **kwargs
+        **kwargs,
     ):
         context: Dict[str, Any] = {}
         if backend:
@@ -82,14 +83,14 @@ class BackendError(UpscalerError):
 
 class ProcessingError(UpscalerError):
     """Error during image/video processing."""
-    
+
     def __init__(
         self,
         message: str,
         input_shape: Optional[tuple] = None,
         output_shape: Optional[tuple] = None,
         code: int = ErrorCode.GRAPH_COMPUTE_FAILED,
-        **kwargs
+        **kwargs,
     ):
         context = {}
         if input_shape:
@@ -106,12 +107,12 @@ class ProcessingError(UpscalerError):
 
 class CancellationError(UpscalerError):
     """Operation was cancelled by user or progress callback."""
-    
+
     def __init__(
         self,
         message: str = "Operation cancelled",
         code: int = ErrorCode.PROGRESS_CANCELLED,
-        **kwargs
+        **kwargs,
     ):
         context = kwargs.get("context", {})
         suggestion = "Check progress callback - returning False cancels the operation"
@@ -120,7 +121,7 @@ class CancellationError(UpscalerError):
 
 class DeviceError(UpscalerError):
     """Error related to device selection or memory."""
-    
+
     def __init__(
         self,
         message: str,
@@ -128,7 +129,7 @@ class DeviceError(UpscalerError):
         memory_required: Optional[int] = None,
         memory_available: Optional[int] = None,
         code: int = ErrorCode.MEMORY_ALLOCATION_FAILED,
-        **kwargs
+        **kwargs,
     ):
         context = {}
         if device_id is not None:
@@ -138,41 +139,37 @@ class DeviceError(UpscalerError):
         if memory_available is not None:
             context["memory_available_bytes"] = memory_available
         context.update(kwargs.get("context", {}))
-        suggestion = (
-            "Try enabling tiling, reducing batch size, or using a device with more memory"
-        )
+        suggestion = "Try enabling tiling, reducing batch size, or using a device with more memory"
         super().__init__(message, code, context, suggestion)
 
 
 class ChannelMismatchError(UpscalerError):
     """Input channel count doesn't match model requirements."""
-    
+
     def __init__(
         self,
         message: str,
         expected: int = 0,
         got: int = 0,
         code: int = ErrorCode.CHANNEL_MISMATCH,
-        **kwargs
+        **kwargs,
     ):
         context = {"expected_channels": expected, "actual_channels": got}
         context.update(kwargs.get("context", {}))
-        suggestion = (
-            f"Convert input image to {expected} channels (e.g., RGB for 3, RGBA for 4)"
-        )
+        suggestion = f"Convert input image to {expected} channels (e.g., RGB for 3, RGBA for 4)"
         super().__init__(message, code, context, suggestion)
 
 
 class DimensionMismatchError(UpscalerError):
     """Input dimensions are invalid for the model."""
-    
+
     def __init__(
         self,
         message: str,
         expected: Optional[tuple] = None,
         got: Optional[tuple] = None,
         code: int = ErrorCode.DIMENSION_MISMATCH,
-        **kwargs
+        **kwargs,
     ):
         context = {}
         if expected:
@@ -186,19 +183,17 @@ class DimensionMismatchError(UpscalerError):
 
 class TileProcessingError(UpscalerError):
     """Error during tiled processing."""
-    
+
     def __init__(
         self,
         message: str,
         tile_config: Optional[Dict[str, int]] = None,
         code: int = ErrorCode.TILE_PROCESSING_FAILED,
-        **kwargs
+        **kwargs,
     ):
         context = {"tile_config": tile_config} if tile_config else {}
         context.update(kwargs.get("context", {}))
-        suggestion = (
-            "Try reducing tile size, increasing overlap, or disabling tiling if image fits in memory"
-        )
+        suggestion = "Try reducing tile size, increasing overlap, or disabling tiling if image fits in memory"
         super().__init__(message, code, context, suggestion)
 
 
@@ -218,11 +213,7 @@ _ERROR_CODE_MAP: Dict[int, type] = {
 }
 
 
-def create_exception_from_code(
-    message: str,
-    code: int,
-    **kwargs
-) -> UpscalerError:
+def create_exception_from_code(message: str, code: int, **kwargs) -> UpscalerError:
     """Create the appropriate exception class based on error code."""
     exc_class = _ERROR_CODE_MAP.get(code, UpscalerError)
     return exc_class(message, code=code, **kwargs)

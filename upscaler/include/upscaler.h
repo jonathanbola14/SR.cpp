@@ -4,254 +4,268 @@
 #include <gguf.h>
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
-// Opaque context for upscaler
-struct upscaler_context;
+    // Opaque context for upscaler
+    struct upscaler_context;
 
-// Upscaler model types
-typedef enum {
-  UPSCALER_MODEL_UNKNOWN = 0,
-  UPSCALER_MODEL_REALESRGAN = 1,
-  UPSCALER_MODEL_ESRGAN = 2,
-  UPSCALER_MODEL_WAIFU2X = 3,
-  UPSCALER_MODEL_SWINIR = 4,
-  UPSCALER_MODEL_SRVGG = 5,           // SRVGG/Real-ESRGAN compact (anime, video)
-  UPSCALER_MODEL_HAT = 6,              // Hybrid Attention Transformer
-  UPSCALER_MODEL_RCAN = 7,             // Residual Channel Attention Network
-  UPSCALER_MODEL_SRCNN = 8,            // SRCNN/FSRCNN/ESPCN/VDSR
-  UPSCALER_MODEL_BASICVSR = 9,         // BasicVSR (video SR)
-  UPSCALER_MODEL_ICONVSR = 10,         // IconVSR (video SR)
-  UPSCALER_MODEL_SWIN2SR = 11,         // Swin Transformer v2 for SR
-  UPSCALER_MODEL_DAT = 12,             // Dual Attention Transformer
-  UPSCALER_MODEL_CUSTOM = 100,
-} upscaler_model_type;
+    // Upscaler model types
+    typedef enum
+    {
+        UPSCALER_MODEL_UNKNOWN = 0,
+        UPSCALER_MODEL_REALESRGAN = 1,
+        UPSCALER_MODEL_ESRGAN = 2,
+        UPSCALER_MODEL_WAIFU2X = 3,
+        UPSCALER_MODEL_SWINIR = 4,
+        UPSCALER_MODEL_SRVGG = 5,    // SRVGG/Real-ESRGAN compact (anime, video)
+        UPSCALER_MODEL_HAT = 6,      // Hybrid Attention Transformer
+        UPSCALER_MODEL_RCAN = 7,     // Residual Channel Attention Network
+        UPSCALER_MODEL_SRCNN = 8,    // SRCNN/FSRCNN/ESPCN/VDSR
+        UPSCALER_MODEL_BASICVSR = 9, // BasicVSR (video SR)
+        UPSCALER_MODEL_ICONVSR = 10, // IconVSR (video SR)
+        UPSCALER_MODEL_SWIN2SR = 11, // Swin Transformer v2 for SR
+        UPSCALER_MODEL_DAT = 12,     // Dual Attention Transformer
+        UPSCALER_MODEL_CUSTOM = 100,
+    } upscaler_model_type;
 
-// Interpolation/scale modes
-typedef enum {
-  UPSCALER_SCALE_MODE_NEAREST = 0,
-  UPSCALER_SCALE_MODE_BILINEAR = 1,
-  UPSCALER_SCALE_MODE_BICUBIC = 2,
-} upscaler_scale_mode;
+    // Interpolation/scale modes
+    typedef enum
+    {
+        UPSCALER_SCALE_MODE_NEAREST = 0,
+        UPSCALER_SCALE_MODE_BILINEAR = 1,
+        UPSCALER_SCALE_MODE_BICUBIC = 2,
+    } upscaler_scale_mode;
 
-// Backend device types
-typedef enum {
-  UPSCALER_BACKEND_AUTO = 0,   // Auto-detect best available backend
-  UPSCALER_BACKEND_CPU = 1,    // CPU backend
-  UPSCALER_BACKEND_CUDA = 2,   // NVIDIA CUDA backend
-  UPSCALER_BACKEND_VULKAN = 3, // Vulkan backend
-  UPSCALER_BACKEND_METAL = 4,  // Apple Metal backend
-  UPSCALER_BACKEND_OPENCL = 5, // OpenCL backend
-  UPSCALER_BACKEND_SYCL = 6,   // SYCL backend
-} upscaler_backend_type;
+    // Backend device types
+    typedef enum
+    {
+        UPSCALER_BACKEND_AUTO = 0,   // Auto-detect best available backend
+        UPSCALER_BACKEND_CPU = 1,    // CPU backend
+        UPSCALER_BACKEND_CUDA = 2,   // NVIDIA CUDA backend
+        UPSCALER_BACKEND_VULKAN = 3, // Vulkan backend
+        UPSCALER_BACKEND_METAL = 4,  // Apple Metal backend
+        UPSCALER_BACKEND_OPENCL = 5, // OpenCL backend
+        UPSCALER_BACKEND_SYCL = 6,   // SYCL backend
+    } upscaler_backend_type;
 
-// Data types for input/output
-typedef enum {
-  UPSCALER_DTYPE_FLOAT32 = 0, // 32-bit float [0, 1]
-  UPSCALER_DTYPE_FLOAT16 = 1, // 16-bit float [0, 1]
-  UPSCALER_DTYPE_UINT8 = 2,   // 8-bit unsigned int [0, 255]
-} upscaler_dtype;
+    // Data types for input/output
+    typedef enum
+    {
+        UPSCALER_DTYPE_FLOAT32 = 0, // 32-bit float [0, 1]
+        UPSCALER_DTYPE_FLOAT16 = 1, // 16-bit float [0, 1]
+        UPSCALER_DTYPE_UINT8 = 2,   // 8-bit unsigned int [0, 255]
+    } upscaler_dtype;
 
-// Error codes
-typedef enum {
-  UPSCALER_SUCCESS = 0,
-  UPSCALER_ERROR_NULL_POINTER = -1,
-  UPSCALER_ERROR_INVALID_ARGUMENT = -2,
-  UPSCALER_ERROR_MODEL_LOAD_FAILED = -3,
-  UPSCALER_ERROR_BACKEND_INIT_FAILED = -4,
-  UPSCALER_ERROR_GRAPH_BUILD_FAILED = -5,
-  UPSCALER_ERROR_GRAPH_COMPUTE_FAILED = -6,
-  UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED = -7,
-  UPSCALER_ERROR_UNSUPPORTED_OPERATION = -8,
-  UPSCALER_ERROR_NOT_INITIALIZED = -9,
-  UPSCALER_ERROR_CHANNEL_MISMATCH = -10,
-  UPSCALER_ERROR_DIMENSION_MISMATCH = -11,
-  UPSCALER_ERROR_TILE_PROCESSING_FAILED = -12,
-  UPSCALER_ERROR_PROGRESS_CANCELLED = -13,
-  UPSCALER_ERROR_UNKNOWN = -100,
-} upscaler_error_code;
+    // Error codes
+    typedef enum
+    {
+        UPSCALER_SUCCESS = 0,
+        UPSCALER_ERROR_NULL_POINTER = -1,
+        UPSCALER_ERROR_INVALID_ARGUMENT = -2,
+        UPSCALER_ERROR_MODEL_LOAD_FAILED = -3,
+        UPSCALER_ERROR_BACKEND_INIT_FAILED = -4,
+        UPSCALER_ERROR_GRAPH_BUILD_FAILED = -5,
+        UPSCALER_ERROR_GRAPH_COMPUTE_FAILED = -6,
+        UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED = -7,
+        UPSCALER_ERROR_UNSUPPORTED_OPERATION = -8,
+        UPSCALER_ERROR_NOT_INITIALIZED = -9,
+        UPSCALER_ERROR_CHANNEL_MISMATCH = -10,
+        UPSCALER_ERROR_DIMENSION_MISMATCH = -11,
+        UPSCALER_ERROR_TILE_PROCESSING_FAILED = -12,
+        UPSCALER_ERROR_PROGRESS_CANCELLED = -13,
+        UPSCALER_ERROR_UNKNOWN = -100,
+    } upscaler_error_code;
 
-// Progress callback function type
-// Return 1 to continue, 0 to cancel
-typedef int (*upscaler_progress_callback)(float progress, void *user_data);
+    // Progress callback function type
+    // Return 1 to continue, 0 to cancel
+    typedef int (*upscaler_progress_callback)(float progress, void *user_data);
 
-// Device information
-typedef struct {
-  int device_id;
-  char name[256];
-  char description[512];
-  size_t memory_free;
-  size_t memory_total;
-  upscaler_backend_type backend_type;
-} upscaler_device_info;
+    // Device information
+    typedef struct
+    {
+        int device_id;
+        char name[256];
+        char description[512];
+        size_t memory_free;
+        size_t memory_total;
+        upscaler_backend_type backend_type;
+    } upscaler_device_info;
 
-// Model metadata
-typedef struct {
-  upscaler_model_type model_type;
-  int scale_factor;
-  int input_channels;
-  int output_channels;
-  char architecture[64];
-  char author[128];
-  char description[512];
-  char version[32];
-  int64_t parameter_count;
-  size_t model_size_bytes;
-} upscaler_model_info;
+    // Model metadata
+    typedef struct
+    {
+        upscaler_model_type model_type;
+        int scale_factor;
+        int input_channels;
+        int output_channels;
+        char architecture[64];
+        char author[128];
+        char description[512];
+        char version[32];
+        int64_t parameter_count;
+        size_t model_size_bytes;
+    } upscaler_model_info;
 
-// Tiling configuration for large image processing
-typedef struct {
-  int tile_width;
-  int tile_height;
-  int tile_overlap;      // Overlap between tiles to avoid seams
-  int batch_size;        // Number of tiles to process in parallel (future use)
-  int pipeline_depth;    // Async pipeline slots (1=serial, 2-4=async overlap)
-} upscaler_tiling_config;
+    // Tiling configuration for large image processing
+    typedef struct
+    {
+        int tile_width;
+        int tile_height;
+        int tile_overlap;   // Overlap between tiles to avoid seams
+        int batch_size;     // Number of tiles to process in parallel (future use)
+        int pipeline_depth; // Async pipeline slots (1=serial, 2-4=async overlap)
+    } upscaler_tiling_config;
 
-// Default tiling configuration
-static const upscaler_tiling_config UPSCALER_TILING_DEFAULT = {
-    .tile_width = 512,
-    .tile_height = 512,
-    .tile_overlap = 32,
-    .batch_size = 1,
-    .pipeline_depth = 2,  // Default K=2 for async pipeline
-};
+    // Default tiling configuration
+    static const upscaler_tiling_config UPSCALER_TILING_DEFAULT = {
+        .tile_width = 512,
+        .tile_height = 512,
+        .tile_overlap = 32,
+        .batch_size = 1,
+        .pipeline_depth = 2, // Default K=2 for async pipeline
+    };
 
-// Processing options
-typedef struct {
-  upscaler_scale_mode scale_mode;
-  upscaler_dtype input_dtype;
-  upscaler_dtype output_dtype;
-  upscaler_tiling_config *tiling; // NULL = no tiling
-  upscaler_progress_callback progress_cb;
-  void *progress_user_data;
-} upscaler_process_options;
+    // Processing options
+    typedef struct
+    {
+        upscaler_scale_mode scale_mode;
+        upscaler_dtype input_dtype;
+        upscaler_dtype output_dtype;
+        upscaler_tiling_config *tiling; // NULL = no tiling
+        upscaler_progress_callback progress_cb;
+        void *progress_user_data;
+    } upscaler_process_options;
 
-// Default processing options
-static const upscaler_process_options UPSCALER_PROCESS_OPTIONS_DEFAULT = {
-    .scale_mode = UPSCALER_SCALE_MODE_BICUBIC,
-    .input_dtype = UPSCALER_DTYPE_FLOAT32,
-    .output_dtype = UPSCALER_DTYPE_FLOAT32,
-    .tiling = NULL,
-    .progress_cb = NULL,
-    .progress_user_data = NULL,
-};
+    // Default processing options
+    static const upscaler_process_options UPSCALER_PROCESS_OPTIONS_DEFAULT = {
+        .scale_mode = UPSCALER_SCALE_MODE_BICUBIC,
+        .input_dtype = UPSCALER_DTYPE_FLOAT32,
+        .output_dtype = UPSCALER_DTYPE_FLOAT32,
+        .tiling = NULL,
+        .progress_cb = NULL,
+        .progress_user_data = NULL,
+    };
 
-// Initialize upscaler from a GGUF model file with optional backend selection
-// Returns NULL on failure, use upscaler_get_last_error() for details
-struct upscaler_context *upscaler_init_from_file(const char *model_path,
-                                                 upscaler_backend_type backend,
-                                                 int device_id);
+    // Initialize upscaler from a GGUF model file with optional backend selection
+    // Returns NULL on failure, use upscaler_get_last_error() for details
+    struct upscaler_context *upscaler_init_from_file(const char *model_path,
+                                                     upscaler_backend_type backend, int device_id);
 
-// Initialize upscaler from memory buffer with optional backend selection
-struct upscaler_context *
-upscaler_init_from_buffer(const void *data, size_t size,
-                          upscaler_backend_type backend, int device_id);
+    // Initialize upscaler from memory buffer with optional backend selection
+    struct upscaler_context *upscaler_init_from_buffer(const void *data, size_t size,
+                                                       upscaler_backend_type backend,
+                                                       int device_id);
 
-// Get the model type from the loaded model
-upscaler_model_type upscaler_get_model_type(struct upscaler_context *ctx);
+    // Get the model type from the loaded model
+    upscaler_model_type upscaler_get_model_type(struct upscaler_context *ctx);
 
-// Get the scale factor of the model (e.g., 2x, 4x)
-int upscaler_get_scale_factor(struct upscaler_context *ctx);
+    // Get the scale factor of the model (e.g., 2x, 4x)
+    int upscaler_get_scale_factor(struct upscaler_context *ctx);
 
-// Get the number of input channels
-int upscaler_get_input_channels(struct upscaler_context *ctx);
+    // Get the number of input channels
+    int upscaler_get_input_channels(struct upscaler_context *ctx);
 
-// Get the number of output channels
-int upscaler_get_output_channels(struct upscaler_context *ctx);
+    // Get the number of output channels
+    int upscaler_get_output_channels(struct upscaler_context *ctx);
 
-// Get the backend name currently in use
-const char *upscaler_get_backend_name(struct upscaler_context *ctx);
+    // Get the backend name currently in use
+    const char *upscaler_get_backend_name(struct upscaler_context *ctx);
 
-// Get the backend type currently in use
-upscaler_backend_type upscaler_get_backend_type(struct upscaler_context *ctx);
+    // Get the backend type currently in use
+    upscaler_backend_type upscaler_get_backend_type(struct upscaler_context *ctx);
 
-// Get the device ID currently in use
-int upscaler_get_device_id(struct upscaler_context *ctx);
+    // Get the device ID currently in use
+    int upscaler_get_device_id(struct upscaler_context *ctx);
 
-// Get comprehensive model information
-void upscaler_get_model_info(struct upscaler_context *ctx,
-                             upscaler_model_info *info);
+    // Get comprehensive model information
+    void upscaler_get_model_info(struct upscaler_context *ctx, upscaler_model_info *info);
 
-// Run upscaling on input image data (float32 NHWC) and produce output (float32
-// NHWC) input: pointer to input tensor data (N*H*W*C floats) output: pointer to
-// pre-allocated output buffer (N*out_H*out_W*C floats) Returns UPSCALER_SUCCESS
-// on success, error code on failure
-int upscaler_process(struct upscaler_context *ctx, const float *input, int N,
-                     int H, int W, int C, float *output);
+    // Run upscaling on input image data (float32 NHWC) and produce output (float32
+    // NHWC) input: pointer to input tensor data (N*H*W*C floats) output: pointer to
+    // pre-allocated output buffer (N*out_H*out_W*C floats) Returns UPSCALER_SUCCESS
+    // on success, error code on failure
+    int upscaler_process(struct upscaler_context *ctx, const float *input, int N, int H, int W,
+                         int C, float *output);
 
-// Run upscaling with specific output dimensions (for models that support
-// variable output)
-int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
-                        int H, int W, int C, float *output, int out_H,
-                        int out_W, upscaler_scale_mode mode);
+    // Run upscaling with specific output dimensions (for models that support
+    // variable output)
+    int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N, int H, int W,
+                            int C, float *output, int out_H, int out_W, upscaler_scale_mode mode);
 
-// Run upscaling with full options (supports tiling, progress callbacks,
-// different dtypes)
-int upscaler_process_with_options(struct upscaler_context *ctx,
-                                  const void *input, int N, int H, int W, int C,
-                                  void *output,
-                                  const upscaler_process_options *options);
+    // Run upscaling with full options (supports tiling, progress callbacks,
+    // different dtypes)
+    int upscaler_process_with_options(struct upscaler_context *ctx, const void *input, int N, int H,
+                                      int W, int C, void *output,
+                                      const upscaler_process_options *options);
 
-// Async processing - returns immediately, use upscaler_wait() to synchronize
-int upscaler_process_async(struct upscaler_context *ctx, const float *input,
-                           int N, int H, int W, int C, float *output, int out_H,
-                           int out_W, upscaler_scale_mode mode);
+    // Suggest optimal tiling configuration (tile_width, tile_height, tile_overlap,
+    // pipeline_depth) for the given image dimensions and current device memory.
+    // If the image fits comfortably in memory without tiling, sets tile_width = width,
+    // tile_height = height, tile_overlap = 0.
+    // Returns UPSCALER_SUCCESS on success.
+    int upscaler_suggest_tiling(struct upscaler_context *ctx, int width, int height,
+                                const upscaler_process_options *options,
+                                upscaler_tiling_config *out_tiling);
 
-// Async processing with options
-int upscaler_process_async_with_options(
-    struct upscaler_context *ctx, const void *input, int N, int H, int W, int C,
-    void *output, const upscaler_process_options *options);
+    // Async processing - returns immediately, use upscaler_wait() to synchronize
+    int upscaler_process_async(struct upscaler_context *ctx, const float *input, int N, int H,
+                               int W, int C, float *output, int out_H, int out_W,
+                               upscaler_scale_mode mode);
 
-// Wait for async operations to complete
-int upscaler_wait(struct upscaler_context *ctx);
+    // Async processing with options
+    int upscaler_process_async_with_options(struct upscaler_context *ctx, const void *input, int N,
+                                            int H, int W, int C, void *output,
+                                            const upscaler_process_options *options);
 
-// Cancel any ongoing async operation
-int upscaler_cancel(struct upscaler_context *ctx);
+    // Wait for async operations to complete
+    int upscaler_wait(struct upscaler_context *ctx);
 
-// Get last error code
-upscaler_error_code upscaler_get_last_error(void);
+    // Cancel any ongoing async operation
+    int upscaler_cancel(struct upscaler_context *ctx);
 
-// Get last error message
-const char *upscaler_get_last_error_message(void);
+    // Get last error code
+    upscaler_error_code upscaler_get_last_error(void);
 
-// Free upscaler context
-void upscaler_free(struct upscaler_context *ctx);
+    // Get last error message
+    const char *upscaler_get_last_error_message(void);
 
-// Print model info
-void upscaler_print_info(struct upscaler_context *ctx);
+    // Free upscaler context
+    void upscaler_free(struct upscaler_context *ctx);
 
-// Enumerate available devices for a backend type
-// Returns number of devices found, fills array (must be allocated by caller)
-int upscaler_enumerate_devices(upscaler_backend_type backend_type,
-                               upscaler_device_info *devices, int max_devices);
+    // Print model info
+    void upscaler_print_info(struct upscaler_context *ctx);
 
-// Get default device for a backend type
-int upscaler_get_default_device(upscaler_backend_type backend_type);
+    // Enumerate available devices for a backend type
+    // Returns number of devices found, fills array (must be allocated by caller)
+    int upscaler_enumerate_devices(upscaler_backend_type backend_type,
+                                   upscaler_device_info *devices, int max_devices);
 
-// Set number of threads for CPU backend
-void upscaler_set_num_threads(int num_threads);
+    // Get default device for a backend type
+    int upscaler_get_default_device(upscaler_backend_type backend_type);
 
-// Get number of threads for CPU backend
-int upscaler_get_num_threads(void);
+    // Set number of threads for CPU backend
+    void upscaler_set_num_threads(int num_threads);
 
-// Enable/disable logging
-void upscaler_set_log_level(
-    int level); // 0=none, 1=error, 2=warn, 3=info, 4=debug
+    // Get number of threads for CPU backend
+    int upscaler_get_num_threads(void);
 
-// String conversion helpers
-const char *upscaler_model_type_name(upscaler_model_type type);
-const char *upscaler_backend_type_name(upscaler_backend_type type);
-const char *upscaler_scale_mode_name(upscaler_scale_mode mode);
-const char *upscaler_dtype_name(upscaler_dtype dtype);
-const char *upscaler_error_code_name(upscaler_error_code code);
+    // Enable/disable logging
+    void upscaler_set_log_level(int level); // 0=none, 1=error, 2=warn, 3=info, 4=debug
 
-// Version information
-const char *upscaler_version(void);
-int upscaler_version_major(void);
-int upscaler_version_minor(void);
-int upscaler_version_patch(void);
+    // String conversion helpers
+    const char *upscaler_model_type_name(upscaler_model_type type);
+    const char *upscaler_backend_type_name(upscaler_backend_type type);
+    const char *upscaler_scale_mode_name(upscaler_scale_mode mode);
+    const char *upscaler_dtype_name(upscaler_dtype dtype);
+    const char *upscaler_error_code_name(upscaler_error_code code);
+
+    // Version information
+    const char *upscaler_version(void);
+    int upscaler_version_major(void);
+    int upscaler_version_minor(void);
+    int upscaler_version_patch(void);
 
 #ifdef __cplusplus
 }
@@ -267,334 +281,373 @@ int upscaler_version_patch(void);
 #include <string>
 #include <vector>
 
-namespace upscaler {
+namespace upscaler
+{
 
-class UpscalerError : public std::runtime_error {
-public:
-  explicit UpscalerError(const std::string &msg,
-                         upscaler_error_code code = UPSCALER_ERROR_UNKNOWN)
-      : std::runtime_error(msg), code_(code) {}
-  upscaler_error_code code() const { return code_; }
+    class UpscalerError : public std::runtime_error
+    {
+    public:
+        explicit UpscalerError(const std::string &msg,
+                               upscaler_error_code code = UPSCALER_ERROR_UNKNOWN)
+            : std::runtime_error(msg), code_(code)
+        {
+        }
+        upscaler_error_code code() const { return code_; }
 
-private:
-  upscaler_error_code code_;
-};
+    private:
+        upscaler_error_code code_;
+    };
 
-class Context {
-public:
-  Context() : ctx_(nullptr) {}
-  ~Context() { close(); }
+    class Context
+    {
+    public:
+        Context() : ctx_(nullptr) {}
+        ~Context() { close(); }
 
-  // Non-copyable
-  Context(const Context &) = delete;
-  Context &operator=(const Context &) = delete;
+        // Non-copyable
+        Context(const Context &) = delete;
+        Context &operator=(const Context &) = delete;
 
-  // Movable
-  Context(Context &&other) noexcept : ctx_(other.ctx_) { other.ctx_ = nullptr; }
-  Context &operator=(Context &&other) noexcept {
-    if (this != &other) {
-      close();
-      ctx_ = other.ctx_;
-      other.ctx_ = nullptr;
+        // Movable
+        Context(Context &&other) noexcept : ctx_(other.ctx_) { other.ctx_ = nullptr; }
+        Context &operator=(Context &&other) noexcept
+        {
+            if (this != &other)
+            {
+                close();
+                ctx_ = other.ctx_;
+                other.ctx_ = nullptr;
+            }
+            return *this;
+        }
+
+        bool init_from_file(const std::string &model_path,
+                            upscaler_backend_type backend = UPSCALER_BACKEND_AUTO,
+                            int device_id = -1)
+        {
+            close();
+            ctx_ = upscaler_init_from_file(model_path.c_str(), backend, device_id);
+            return ctx_ != nullptr;
+        }
+
+        bool init_from_buffer(const void *data, size_t size,
+                              upscaler_backend_type backend = UPSCALER_BACKEND_AUTO,
+                              int device_id = -1)
+        {
+            close();
+            ctx_ = upscaler_init_from_buffer(data, size, backend, device_id);
+            return ctx_ != nullptr;
+        }
+
+        upscaler_model_type get_model_type() const
+        {
+            check_initialized();
+            return upscaler_get_model_type(ctx_);
+        }
+
+        int get_scale_factor() const
+        {
+            check_initialized();
+            return upscaler_get_scale_factor(ctx_);
+        }
+
+        int get_input_channels() const
+        {
+            check_initialized();
+            return upscaler_get_input_channels(ctx_);
+        }
+
+        int get_output_channels() const
+        {
+            check_initialized();
+            return upscaler_get_output_channels(ctx_);
+        }
+
+        std::string get_backend_name() const
+        {
+            check_initialized();
+            return upscaler_get_backend_name(ctx_) ? upscaler_get_backend_name(ctx_) : "unknown";
+        }
+
+        upscaler_backend_type get_backend_type() const
+        {
+            check_initialized();
+            return upscaler_get_backend_type(ctx_);
+        }
+
+        int get_device_id() const
+        {
+            check_initialized();
+            return upscaler_get_device_id(ctx_);
+        }
+
+        // Get comprehensive model info
+        upscaler_model_info get_model_info() const
+        {
+            check_initialized();
+            upscaler_model_info info{};
+            upscaler_get_model_info(ctx_, &info);
+            return info;
+        }
+
+        // Process NHWC float32 input (convenience method)
+        bool process(const std::vector<float> &input, int N, int H, int W, int C,
+                     std::vector<float> &output)
+        {
+            check_initialized();
+            int scale = get_scale_factor();
+            int out_H = H * scale;
+            int out_W = W * scale;
+            int out_C = get_output_channels();
+            output.resize(N * out_H * out_W * out_C);
+            int result = upscaler_process(ctx_, input.data(), N, H, W, C, output.data());
+            if (result != UPSCALER_SUCCESS)
+            {
+                throw UpscalerError(upscaler_get_last_error_message(),
+                                    static_cast<upscaler_error_code>(result));
+            }
+            return true;
+        }
+
+        // Process with explicit output dimensions
+        bool process_ex(const std::vector<float> &input, int N, int H, int W, int C,
+                        std::vector<float> &output, int out_H, int out_W,
+                        upscaler_scale_mode mode = UPSCALER_SCALE_MODE_BICUBIC)
+        {
+            check_initialized();
+            int out_C = get_output_channels();
+            output.resize(N * out_H * out_W * out_C);
+            int result = upscaler_process_ex(ctx_, input.data(), N, H, W, C, output.data(), out_H,
+                                             out_W, mode);
+            if (result != UPSCALER_SUCCESS)
+            {
+                throw UpscalerError(upscaler_get_last_error_message(),
+                                    static_cast<upscaler_error_code>(result));
+            }
+            return true;
+        }
+
+        // Process with full options (tiling, progress, dtype conversion)
+        template <typename InputT, typename OutputT>
+        bool process_with_options(const InputT *input, int N, int H, int W, int C, OutputT *output,
+                                  const upscaler_process_options &options)
+        {
+            check_initialized();
+            int result = upscaler_process_with_options(ctx_, input, N, H, W, C, output, &options);
+            if (result != UPSCALER_SUCCESS)
+            {
+                throw UpscalerError(upscaler_get_last_error_message(),
+                                    static_cast<upscaler_error_code>(result));
+            }
+            return true;
+        }
+
+        // Async processing
+        void process_async(const std::vector<float> &input, int N, int H, int W, int C,
+                           std::vector<float> &output, int out_H, int out_W,
+                           upscaler_scale_mode mode = UPSCALER_SCALE_MODE_BICUBIC)
+        {
+            check_initialized();
+            int out_C = get_output_channels();
+            output.resize(N * out_H * out_W * out_C);
+            int result = upscaler_process_async(ctx_, input.data(), N, H, W, C, output.data(),
+                                                out_H, out_W, mode);
+            if (result != UPSCALER_SUCCESS)
+            {
+                throw UpscalerError(upscaler_get_last_error_message(),
+                                    static_cast<upscaler_error_code>(result));
+            }
+        }
+
+        // Async processing with options
+        template <typename InputT, typename OutputT>
+        void process_async_with_options(const InputT *input, int N, int H, int W, int C,
+                                        OutputT *output, const upscaler_process_options &options)
+        {
+            check_initialized();
+            int result =
+                upscaler_process_async_with_options(ctx_, input, N, H, W, C, output, &options);
+            if (result != UPSCALER_SUCCESS)
+            {
+                throw UpscalerError(upscaler_get_last_error_message(),
+                                    static_cast<upscaler_error_code>(result));
+            }
+        }
+
+        void wait()
+        {
+            check_initialized();
+            int result = upscaler_wait(ctx_);
+            if (result != UPSCALER_SUCCESS)
+            {
+                throw UpscalerError(upscaler_get_last_error_message(),
+                                    static_cast<upscaler_error_code>(result));
+            }
+        }
+
+        void cancel()
+        {
+            check_initialized();
+            upscaler_cancel(ctx_);
+        }
+
+        void print_info() const
+        {
+            check_initialized();
+            upscaler_print_info(ctx_);
+        }
+
+        void close()
+        {
+            if (ctx_)
+            {
+                upscaler_free(ctx_);
+                ctx_ = nullptr;
+            }
+        }
+
+        explicit operator bool() const { return ctx_ != nullptr; }
+
+        // Static utility functions
+        static std::vector<upscaler_device_info>
+        enumerate_devices(upscaler_backend_type backend_type)
+        {
+            std::vector<upscaler_device_info> devices;
+            devices.resize(16); // Max 16 devices
+            int count = upscaler_enumerate_devices(backend_type, devices.data(),
+                                                   static_cast<int>(devices.size()));
+            if (count > 0)
+            {
+                devices.resize(count);
+            }
+            else
+            {
+                devices.clear();
+            }
+            return devices;
+        }
+
+        static int get_default_device(upscaler_backend_type backend_type)
+        {
+            return upscaler_get_default_device(backend_type);
+        }
+
+        static void set_num_threads(int num_threads) { upscaler_set_num_threads(num_threads); }
+
+        static int get_num_threads() { return upscaler_get_num_threads(); }
+
+        static void set_log_level(int level) { upscaler_set_log_level(level); }
+
+        // String conversion helpers
+        static std::string model_type_name(upscaler_model_type type)
+        {
+            return upscaler_model_type_name(type) ? upscaler_model_type_name(type) : "Unknown";
+        }
+
+        static std::string backend_type_name(upscaler_backend_type type)
+        {
+            return upscaler_backend_type_name(type) ? upscaler_backend_type_name(type) : "Unknown";
+        }
+
+        static std::string scale_mode_name(upscaler_scale_mode mode)
+        {
+            return upscaler_scale_mode_name(mode) ? upscaler_scale_mode_name(mode) : "Unknown";
+        }
+
+        static std::string dtype_name(upscaler_dtype dtype)
+        {
+            return upscaler_dtype_name(dtype) ? upscaler_dtype_name(dtype) : "Unknown";
+        }
+
+        static std::string error_code_name(upscaler_error_code code)
+        {
+            return upscaler_error_code_name(code) ? upscaler_error_code_name(code) : "Unknown";
+        }
+
+        static std::string version() { return upscaler_version() ? upscaler_version() : "unknown"; }
+
+    private:
+        void check_initialized() const
+        {
+            if (!ctx_)
+                throw UpscalerError("Context not initialized", UPSCALER_ERROR_NOT_INITIALIZED);
+        }
+
+        struct upscaler_context *ctx_;
+    };
+
+    // Convenience functions
+    inline std::string model_type_name(upscaler_model_type type)
+    {
+        return Context::model_type_name(type);
     }
-    return *this;
-  }
 
-  bool init_from_file(const std::string &model_path,
-                      upscaler_backend_type backend = UPSCALER_BACKEND_AUTO,
-                      int device_id = -1) {
-    close();
-    ctx_ = upscaler_init_from_file(model_path.c_str(), backend, device_id);
-    return ctx_ != nullptr;
-  }
-
-  bool init_from_buffer(const void *data, size_t size,
-                        upscaler_backend_type backend = UPSCALER_BACKEND_AUTO,
-                        int device_id = -1) {
-    close();
-    ctx_ = upscaler_init_from_buffer(data, size, backend, device_id);
-    return ctx_ != nullptr;
-  }
-
-  upscaler_model_type get_model_type() const {
-    check_initialized();
-    return upscaler_get_model_type(ctx_);
-  }
-
-  int get_scale_factor() const {
-    check_initialized();
-    return upscaler_get_scale_factor(ctx_);
-  }
-
-  int get_input_channels() const {
-    check_initialized();
-    return upscaler_get_input_channels(ctx_);
-  }
-
-  int get_output_channels() const {
-    check_initialized();
-    return upscaler_get_output_channels(ctx_);
-  }
-
-  std::string get_backend_name() const {
-    check_initialized();
-    return upscaler_get_backend_name(ctx_) ? upscaler_get_backend_name(ctx_)
-                                           : "unknown";
-  }
-
-  upscaler_backend_type get_backend_type() const {
-    check_initialized();
-    return upscaler_get_backend_type(ctx_);
-  }
-
-  int get_device_id() const {
-    check_initialized();
-    return upscaler_get_device_id(ctx_);
-  }
-
-  // Get comprehensive model info
-  upscaler_model_info get_model_info() const {
-    check_initialized();
-    upscaler_model_info info{};
-    upscaler_get_model_info(ctx_, &info);
-    return info;
-  }
-
-  // Process NHWC float32 input (convenience method)
-  bool process(const std::vector<float> &input, int N, int H, int W, int C,
-               std::vector<float> &output) {
-    check_initialized();
-    int scale = get_scale_factor();
-    int out_H = H * scale;
-    int out_W = W * scale;
-    int out_C = get_output_channels();
-    output.resize(N * out_H * out_W * out_C);
-    int result =
-        upscaler_process(ctx_, input.data(), N, H, W, C, output.data());
-    if (result != UPSCALER_SUCCESS) {
-      throw UpscalerError(upscaler_get_last_error_message(),
-                          static_cast<upscaler_error_code>(result));
+    inline std::string backend_type_name(upscaler_backend_type type)
+    {
+        return Context::backend_type_name(type);
     }
-    return true;
-  }
 
-  // Process with explicit output dimensions
-  bool process_ex(const std::vector<float> &input, int N, int H, int W, int C,
-                  std::vector<float> &output, int out_H, int out_W,
-                  upscaler_scale_mode mode = UPSCALER_SCALE_MODE_BICUBIC) {
-    check_initialized();
-    int out_C = get_output_channels();
-    output.resize(N * out_H * out_W * out_C);
-    int result = upscaler_process_ex(ctx_, input.data(), N, H, W, C,
-                                     output.data(), out_H, out_W, mode);
-    if (result != UPSCALER_SUCCESS) {
-      throw UpscalerError(upscaler_get_last_error_message(),
-                          static_cast<upscaler_error_code>(result));
+    inline std::string scale_mode_name(upscaler_scale_mode mode)
+    {
+        return Context::scale_mode_name(mode);
     }
-    return true;
-  }
 
-  // Process with full options (tiling, progress, dtype conversion)
-  template <typename InputT, typename OutputT>
-  bool process_with_options(const InputT *input, int N, int H, int W, int C,
-                            OutputT *output,
-                            const upscaler_process_options &options) {
-    check_initialized();
-    int result = upscaler_process_with_options(ctx_, input, N, H, W, C, output,
-                                               &options);
-    if (result != UPSCALER_SUCCESS) {
-      throw UpscalerError(upscaler_get_last_error_message(),
-                          static_cast<upscaler_error_code>(result));
+    inline std::string dtype_name(upscaler_dtype dtype) { return Context::dtype_name(dtype); }
+
+    inline std::string error_code_name(upscaler_error_code code)
+    {
+        return Context::error_code_name(code);
     }
-    return true;
-  }
 
-  // Async processing
-  void process_async(const std::vector<float> &input, int N, int H, int W,
-                     int C, std::vector<float> &output, int out_H, int out_W,
-                     upscaler_scale_mode mode = UPSCALER_SCALE_MODE_BICUBIC) {
-    check_initialized();
-    int out_C = get_output_channels();
-    output.resize(N * out_H * out_W * out_C);
-    int result = upscaler_process_async(ctx_, input.data(), N, H, W, C,
-                                        output.data(), out_H, out_W, mode);
-    if (result != UPSCALER_SUCCESS) {
-      throw UpscalerError(upscaler_get_last_error_message(),
-                          static_cast<upscaler_error_code>(result));
-    }
-  }
+    // High-level helper for tiling configuration
+    struct TilingConfig
+    {
+        int tile_width = 512;
+        int tile_height = 512;
+        int tile_overlap = 32;
+        int batch_size = 1;
 
-  // Async processing with options
-  template <typename InputT, typename OutputT>
-  void process_async_with_options(const InputT *input, int N, int H, int W,
-                                  int C, OutputT *output,
-                                  const upscaler_process_options &options) {
-    check_initialized();
-    int result = upscaler_process_async_with_options(ctx_, input, N, H, W, C,
-                                                     output, &options);
-    if (result != UPSCALER_SUCCESS) {
-      throw UpscalerError(upscaler_get_last_error_message(),
-                          static_cast<upscaler_error_code>(result));
-    }
-  }
+        operator upscaler_tiling_config() const
+        {
+            return {tile_width, tile_height, tile_overlap, batch_size};
+        }
+    };
 
-  void wait() {
-    check_initialized();
-    int result = upscaler_wait(ctx_);
-    if (result != UPSCALER_SUCCESS) {
-      throw UpscalerError(upscaler_get_last_error_message(),
-                          static_cast<upscaler_error_code>(result));
-    }
-  }
+    // High-level helper for processing options
+    struct ProcessOptions
+    {
+        upscaler_scale_mode scale_mode = UPSCALER_SCALE_MODE_BICUBIC;
+        upscaler_dtype input_dtype = UPSCALER_DTYPE_FLOAT32;
+        upscaler_dtype output_dtype = UPSCALER_DTYPE_FLOAT32;
+        std::optional<TilingConfig> tiling;
+        std::function<int(float)> progress_callback;
 
-  void cancel() {
-    check_initialized();
-    upscaler_cancel(ctx_);
-  }
-
-  void print_info() const {
-    check_initialized();
-    upscaler_print_info(ctx_);
-  }
-
-  void close() {
-    if (ctx_) {
-      upscaler_free(ctx_);
-      ctx_ = nullptr;
-    }
-  }
-
-  explicit operator bool() const { return ctx_ != nullptr; }
-
-  // Static utility functions
-  static std::vector<upscaler_device_info>
-  enumerate_devices(upscaler_backend_type backend_type) {
-    std::vector<upscaler_device_info> devices;
-    devices.resize(16); // Max 16 devices
-    int count = upscaler_enumerate_devices(backend_type, devices.data(),
-                                           static_cast<int>(devices.size()));
-    if (count > 0) {
-      devices.resize(count);
-    } else {
-      devices.clear();
-    }
-    return devices;
-  }
-
-  static int get_default_device(upscaler_backend_type backend_type) {
-    return upscaler_get_default_device(backend_type);
-  }
-
-  static void set_num_threads(int num_threads) {
-    upscaler_set_num_threads(num_threads);
-  }
-
-  static int get_num_threads() { return upscaler_get_num_threads(); }
-
-  static void set_log_level(int level) { upscaler_set_log_level(level); }
-
-  // String conversion helpers
-  static std::string model_type_name(upscaler_model_type type) {
-    return upscaler_model_type_name(type) ? upscaler_model_type_name(type)
-                                          : "Unknown";
-  }
-
-  static std::string backend_type_name(upscaler_backend_type type) {
-    return upscaler_backend_type_name(type) ? upscaler_backend_type_name(type)
-                                            : "Unknown";
-  }
-
-  static std::string scale_mode_name(upscaler_scale_mode mode) {
-    return upscaler_scale_mode_name(mode) ? upscaler_scale_mode_name(mode)
-                                          : "Unknown";
-  }
-
-  static std::string dtype_name(upscaler_dtype dtype) {
-    return upscaler_dtype_name(dtype) ? upscaler_dtype_name(dtype) : "Unknown";
-  }
-
-  static std::string error_code_name(upscaler_error_code code) {
-    return upscaler_error_code_name(code) ? upscaler_error_code_name(code)
-                                          : "Unknown";
-  }
-
-  static std::string version() {
-    return upscaler_version() ? upscaler_version() : "unknown";
-  }
-
-private:
-  void check_initialized() const {
-    if (!ctx_)
-      throw UpscalerError("Context not initialized",
-                          UPSCALER_ERROR_NOT_INITIALIZED);
-  }
-
-  struct upscaler_context *ctx_;
-};
-
-// Convenience functions
-inline std::string model_type_name(upscaler_model_type type) {
-  return Context::model_type_name(type);
-}
-
-inline std::string backend_type_name(upscaler_backend_type type) {
-  return Context::backend_type_name(type);
-}
-
-inline std::string scale_mode_name(upscaler_scale_mode mode) {
-  return Context::scale_mode_name(mode);
-}
-
-inline std::string dtype_name(upscaler_dtype dtype) {
-  return Context::dtype_name(dtype);
-}
-
-inline std::string error_code_name(upscaler_error_code code) {
-  return Context::error_code_name(code);
-}
-
-// High-level helper for tiling configuration
-struct TilingConfig {
-  int tile_width = 512;
-  int tile_height = 512;
-  int tile_overlap = 32;
-  int batch_size = 1;
-
-  operator upscaler_tiling_config() const {
-    return {tile_width, tile_height, tile_overlap, batch_size};
-  }
-};
-
-// High-level helper for processing options
-struct ProcessOptions {
-  upscaler_scale_mode scale_mode = UPSCALER_SCALE_MODE_BICUBIC;
-  upscaler_dtype input_dtype = UPSCALER_DTYPE_FLOAT32;
-  upscaler_dtype output_dtype = UPSCALER_DTYPE_FLOAT32;
-  std::optional<TilingConfig> tiling;
-  std::function<int(float)> progress_callback;
-
-  upscaler_process_options to_c_options() const {
-    upscaler_process_options opts = UPSCALER_PROCESS_OPTIONS_DEFAULT;
-    opts.scale_mode = scale_mode;
-    opts.input_dtype = input_dtype;
-    opts.output_dtype = output_dtype;
-    if (tiling.has_value()) {
-      static upscaler_tiling_config tiling_config; // Will be set per-call
-      tiling_config = static_cast<upscaler_tiling_config>(tiling.value());
-      opts.tiling = &tiling_config;
-    }
-    if (progress_callback) {
-      opts.progress_cb = [](float progress, void *user_data) -> int {
-        auto *callback = static_cast<std::function<int(float)> *>(user_data);
-        return (*callback)(progress);
-      };
-      // Note: user_data must point to a valid callback that outlives the call
-      opts.progress_user_data =
-          const_cast<std::function<int(float)> *>(&progress_callback);
-    }
-    return opts;
-  }
-};
+        upscaler_process_options to_c_options() const
+        {
+            upscaler_process_options opts = UPSCALER_PROCESS_OPTIONS_DEFAULT;
+            opts.scale_mode = scale_mode;
+            opts.input_dtype = input_dtype;
+            opts.output_dtype = output_dtype;
+            if (tiling.has_value())
+            {
+                static upscaler_tiling_config tiling_config; // Will be set per-call
+                tiling_config = static_cast<upscaler_tiling_config>(tiling.value());
+                opts.tiling = &tiling_config;
+            }
+            if (progress_callback)
+            {
+                opts.progress_cb = [](float progress, void *user_data) -> int
+                {
+                    auto *callback = static_cast<std::function<int(float)> *>(user_data);
+                    return (*callback)(progress);
+                };
+                // Note: user_data must point to a valid callback that outlives the call
+                opts.progress_user_data =
+                    const_cast<std::function<int(float)> *>(&progress_callback);
+            }
+            return opts;
+        }
+    };
 
 } // namespace upscaler
 #endif // __cplusplus

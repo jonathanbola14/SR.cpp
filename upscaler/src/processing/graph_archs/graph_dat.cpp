@@ -15,6 +15,25 @@ namespace
 constexpr float kLayerNormEpsilon = 1.0e-5f;
 constexpr float kBatchNormEpsilon = 1.0e-5f;
 
+// Debug taps: when UPSCALER_DAT_DEBUG is set, mark selected intermediates as graph
+// outputs (prevents buffer reuse) and tag them with a "dbg." name so the processor
+// can dump their raw data after the compute step.
+static bool dat_debug_enabled()
+{
+    static const bool enabled = std::getenv("UPSCALER_DAT_DEBUG") != nullptr;
+    return enabled;
+}
+
+static ggml_tensor *dat_debug_tap(ggml_tensor *t, const char *name)
+{
+    if (dat_debug_enabled() && t)
+    {
+        ggml_set_name(t, name);
+        ggml_set_output(t);
+    }
+    return t;
+}
+
 struct DatWindowPlan
 {
     ggml_tensor *gather_indices;
@@ -339,6 +358,12 @@ static ggml_tensor *dat_spatial_window_attention(upscaler_context *uctx, ggml_co
     v_windows = ggml_cont(ctx, ggml_permute(ctx, v_windows, 0, 2, 1, 3));
 
     q_windows = ggml_scale(ctx, q_windows, 1.0f / std::sqrt((float)head_dim));
+    if (base == "layers.0.blocks.0.attn.attns.0")
+    {
+        dat_debug_tap(q_windows, "dbg.w.q");
+        dat_debug_tap(k_windows, "dbg.w.k");
+        dat_debug_tap(v_windows, "dbg.w.v");
+    }
     ggml_tensor *scores = ggml_mul_mat(ctx, k_windows, q_windows);
     ggml_tensor *bias = dat_positional_bias(uctx, ctx, base, plan.window_tokens, heads);
     if (!bias)
@@ -352,16 +377,33 @@ static ggml_tensor *dat_spatial_window_attention(upscaler_context *uctx, ggml_co
     }
 
     ggml_tensor *attention = ggml_soft_max_ext(ctx, scores, nullptr, 1.0f, 0.0f);
+    if (base == "layers.0.blocks.0.attn.attns.0")
+    {
+        dat_debug_tap(scores, "dbg.w.scores");
+        dat_debug_tap(attention, "dbg.w.attn");
+    }
     ggml_tensor *output =
         ggml_mul_mat(ctx, attention, ggml_cont(ctx, ggml_transpose(ctx, v_windows)));
-    output = ggml_cont(ctx, ggml_transpose(ctx, output));
+    if (base == "layers.0.blocks.0.attn.attns.0")
+    {
+        dat_debug_tap(output, "dbg.w.av");
+    }
+    // mul_mat output is [window_tokens, head_dim, heads, windows*batch].
+    // Reorder to [head_dim, heads, window_tokens, windows*batch] so the
+    // (head_dim, heads) merge reproduces the original channel order.
     output = ggml_cont(ctx, ggml_permute(ctx, output, 2, 0, 1, 3));
     output = ggml_reshape_4d(ctx, output, (int64_t)head_dim * heads, plan.window_tokens,
                              plan.window_count, batch);
-    output = ggml_cont(ctx, ggml_permute(ctx, output, 0, 2, 1, 3));
+    // Keep window-major token order (window * window_tokens + position) so the
+    // restore indices in ggml_get_rows below gather the right tokens.
     output = ggml_reshape_3d(ctx, output, (int64_t)head_dim * heads,
                              (int64_t)plan.window_tokens * plan.window_count, batch);
-    return ggml_get_rows(ctx, output, plan.restore_indices);
+    output = ggml_get_rows(ctx, output, plan.restore_indices);
+    if (base == "layers.0.blocks.0.attn.attns.0")
+    {
+        dat_debug_tap(output, "dbg.w.out");
+    }
+    return output;
 }
 
 static ggml_tensor *dat_spatial_attention(upscaler_context *uctx, ggml_context *ctx, ggml_tensor *x,
@@ -432,6 +474,12 @@ static ggml_tensor *dat_spatial_attention(upscaler_context *uctx, ggml_context *
     }
 
     ggml_tensor *attended = ggml_concat(ctx, out0, out1, 0);
+    if (group_index == 0 && block_index == 0)
+    {
+        dat_debug_tap(attended, "dbg.s.attended");
+        dat_debug_tap(out0, "dbg.s.out0");
+        dat_debug_tap(out1, "dbg.s.out1");
+    }
     if (padded_width != width || padded_height != height)
     {
         std::vector<int32_t> crop_indices;
@@ -488,6 +536,13 @@ static ggml_tensor *dat_spatial_attention(upscaler_context *uctx, ggml_context *
     ggml_tensor *combined =
         ggml_add(ctx, ggml_mul(ctx, attended, ggml_sigmoid(ctx, channel_tokens)),
                  ggml_mul(ctx, conv_tokens, ggml_sigmoid(ctx, spatial_tokens)));
+    if (group_index == 0 && block_index == 0)
+    {
+        dat_debug_tap(conv, "dbg.s.conv");
+        dat_debug_tap(channel_map, "dbg.s.channel_map");
+        dat_debug_tap(spatial_map, "dbg.s.spatial_map");
+        dat_debug_tap(combined, "dbg.s.combined");
+    }
     return dat_linear(uctx, ctx, combined, base + ".proj");
 }
 
@@ -512,9 +567,11 @@ static ggml_tensor *dat_channel_attention(upscaler_context *uctx, ggml_context *
     q = ggml_reshape_4d(ctx, q, head_dim, heads, positions, batch);
     k = ggml_reshape_4d(ctx, k, head_dim, heads, positions, batch);
     v = ggml_reshape_4d(ctx, v, head_dim, heads, positions, batch);
-    q = ggml_cont(ctx, ggml_permute(ctx, q, 0, 2, 1, 3));
-    k = ggml_cont(ctx, ggml_permute(ctx, k, 0, 2, 1, 3));
-    v = ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3));
+    // Reorder to [positions, head_dim, heads, batch] so L2 normalization and
+    // Q * K^T contract over the spatial token dimension (positions).
+    q = ggml_cont(ctx, ggml_permute(ctx, q, 1, 2, 0, 3));
+    k = ggml_cont(ctx, ggml_permute(ctx, k, 1, 2, 0, 3));
+    v = ggml_cont(ctx, ggml_permute(ctx, v, 1, 2, 0, 3));
 
     ggml_tensor *epsilon = dat_constant(ctx, GGML_TYPE_F32, {1}, std::vector<float>{1.0e-12f},
                                         (base + ".norm_epsilon").c_str());
@@ -535,7 +592,6 @@ static ggml_tensor *dat_channel_attention(upscaler_context *uctx, ggml_context *
     ggml_tensor *attention = ggml_soft_max_ext(ctx, scores, nullptr, 1.0f, 0.0f);
     ggml_tensor *attended =
         ggml_mul_mat(ctx, attention, ggml_cont(ctx, ggml_transpose(ctx, v)));
-    attended = ggml_cont(ctx, ggml_transpose(ctx, attended));
     attended = ggml_cont(ctx, ggml_permute(ctx, attended, 0, 2, 1, 3));
     attended = ggml_reshape_3d(ctx, attended, channels, positions, batch);
 
@@ -663,6 +719,10 @@ static ggml_tensor *dat_residual_group(upscaler_context *uctx, ggml_context *ctx
                          block_index);
             return nullptr;
         }
+        if (group_index == 0)
+        {
+            dat_debug_tap(attention, ("dbg.g0.b" + std::to_string(block_index) + ".attn").c_str());
+        }
         x = ggml_add(ctx, x, attention);
 
         normalized = dat_layer_norm(uctx, ctx, x, block + ".norm2");
@@ -681,6 +741,10 @@ static ggml_tensor *dat_residual_group(upscaler_context *uctx, ggml_context *ctx
             return nullptr;
         }
         x = ggml_add(ctx, x, feed_forward);
+        if (group_index == 0)
+        {
+            dat_debug_tap(x, ("dbg.g0.b" + std::to_string(block_index)).c_str());
+        }
     }
 
     ggml_tensor *image = dat_to_image(ctx, x, width, height, channels, batch);
@@ -821,6 +885,7 @@ struct ggml_cgraph *build_dat_graph_runtime(struct upscaler_context *uctx, struc
                      std::vector<float>{0.4488f, 0.4371f, 0.4040f}, "dat.rgb_mean");
     ggml_tensor *x = ggml_sub(ctx, input, rgb_mean);
     x = dat_conv(uctx, ctx, x, "conv_first", 1, 1);
+    dat_debug_tap(x, "dbg.conv_first");
     if (!x)
     {
         std::fprintf(stderr, "DAT graph: failed to build input convolution\n");
@@ -828,6 +893,7 @@ struct ggml_cgraph *build_dat_graph_runtime(struct upscaler_context *uctx, struc
     }
     ggml_tensor *shallow = dat_to_tokens(ctx, x, width, height, channels, batch);
     ggml_tensor *features = dat_layer_norm(uctx, ctx, shallow, "before_RG.1");
+    dat_debug_tap(features, "dbg.before_rg");
     if (!features)
     {
         std::fprintf(stderr, "DAT graph: failed to build pre-group normalization\n");
@@ -843,9 +909,11 @@ struct ggml_cgraph *build_dat_graph_runtime(struct upscaler_context *uctx, struc
             std::fprintf(stderr, "DAT graph: failed in residual group %zu\n", group);
             return nullptr;
         }
+        dat_debug_tap(features, ("dbg.group" + std::to_string(group)).c_str());
     }
 
     features = dat_layer_norm(uctx, ctx, features, "norm");
+    dat_debug_tap(features, "dbg.norm");
     if (!features)
     {
         std::fprintf(stderr, "DAT graph: failed to build final normalization\n");
@@ -859,6 +927,7 @@ struct ggml_cgraph *build_dat_graph_runtime(struct upscaler_context *uctx, struc
         return nullptr;
     }
     x = ggml_add(ctx, x, feature_image);
+    dat_debug_tap(x, "dbg.after_body");
     x = dat_conv(uctx, ctx, x, "conv_before_upsample.0", 1, 1);
     if (!x)
     {
@@ -866,6 +935,7 @@ struct ggml_cgraph *build_dat_graph_runtime(struct upscaler_context *uctx, struc
         return nullptr;
     }
     x = ggml_leaky_relu(ctx, x, 0.01f, false);
+    dat_debug_tap(x, "dbg.pre_upsample");
 
     for (int stage = 0; stage < 2; ++stage)
     {

@@ -92,7 +92,9 @@ struct ProcessOptions {
     DataType input_dtype = DataType::FLOAT32;
     DataType output_dtype = DataType::FLOAT32;
     std::optional<TilingConfig> tiling;
-    py::function progress_callback; // Python callable: progress(float) -> bool
+    // Keep as py::object: pybind11 >= 3 rejects None for py::function parameters,
+    // so storing None as the "no callback" sentinel would fail on assignment.
+    py::object progress_callback = py::none(); // Python callable: progress(float) -> bool, or None
 
     upscaler_process_options to_c_options() const {
         upscaler_process_options opts = UPSCALER_PROCESS_OPTIONS_DEFAULT;
@@ -106,17 +108,19 @@ struct ProcessOptions {
             opts.tiling = &tiling_config;
         }
 
-        if (progress_callback) {
+        if (!progress_callback.is_none()) {
             opts.progress_cb = [](float progress, void *user_data) -> int {
-                auto *callback = static_cast<py::function *>(user_data);
+                auto *callback = static_cast<const py::object *>(user_data);
                 try {
-                    py::object result = (*callback)(progress);
+                    py::function fn = callback->cast<py::function>();
+                    py::object result = fn(progress);
                     return result.cast<bool>() ? 1 : 0;
                 } catch (...) {
                     return 0; // Cancel on exception
                 }
             };
-            opts.progress_user_data = const_cast<py::function *>(&progress_callback);
+            // Valid as long as this ProcessOptions object outlives the C call.
+            opts.progress_user_data = const_cast<py::object *>(&progress_callback);
         }
 
         return opts;

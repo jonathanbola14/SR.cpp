@@ -1,21 +1,25 @@
-#include "graph_builders.h"
 #include <ggml.h>
 #include <gguf.h>
-#include <cstring>
+
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <unordered_map>
+#include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
-#include <algorithm>
+
+#include "graph_builders.h"
 
 std::vector<WeightInfo> g_weight_infos;
 
 // Thread-local weight infos to support concurrent processing
 thread_local std::vector<WeightInfo> *tl_weight_infos = nullptr;
 
-static std::vector<WeightInfo> &get_weight_infos() {
-    if (!tl_weight_infos) {
+static std::vector<WeightInfo> &get_weight_infos()
+{
+    if (!tl_weight_infos)
+    {
         tl_weight_infos = &g_weight_infos;
     }
     return *tl_weight_infos;
@@ -23,25 +27,27 @@ static std::vector<WeightInfo> &get_weight_infos() {
 
 // GGUF dimensions are reversed from the NumPy shape; ggml convolutions expect
 // [KW, KH, IC, OC] in ne[0..3].
-struct ggml_tensor *create_weight_tensor(struct upscaler_context *uctx, struct ggml_context *compute_ctx, const char *name) {
+struct ggml_tensor *create_weight_tensor(struct upscaler_context *uctx,
+                                         struct ggml_context *compute_ctx, const char *name)
+{
     struct ggml_tensor *src = ggml_get_tensor(uctx->model_ctx, name);
-    if (!src) return NULL;
+    if (!src)
+        return NULL;
 
     std::string bias_name(name);
     const size_t weight_suffix = bias_name.rfind(".weight");
-    if (weight_suffix != std::string::npos) {
+    if (weight_suffix != std::string::npos)
+    {
         bias_name.replace(weight_suffix, sizeof(".weight") - 1, ".bias");
     }
     struct ggml_tensor *bias = ggml_get_tensor(uctx->model_ctx, bias_name.c_str());
-    const bool legacy_transposed =
-        bias && src->ne[0] == bias->ne[0] && src->ne[3] != bias->ne[0];
+    const bool legacy_transposed = bias && src->ne[0] == bias->ne[0] && src->ne[3] != bias->ne[0];
 
-    struct ggml_tensor *dst =
-        legacy_transposed
-            ? ggml_new_tensor_4d(compute_ctx, src->type, src->ne[3],
-                                 src->ne[2], src->ne[1], src->ne[0])
-            : ggml_new_tensor_4d(compute_ctx, src->type, src->ne[0],
-                                 src->ne[1], src->ne[2], src->ne[3]);
+    struct ggml_tensor *dst = legacy_transposed
+                                  ? ggml_new_tensor_4d(compute_ctx, src->type, src->ne[3],
+                                                       src->ne[2], src->ne[1], src->ne[0])
+                                  : ggml_new_tensor_4d(compute_ctx, src->type, src->ne[0],
+                                                       src->ne[1], src->ne[2], src->ne[3]);
     ggml_set_name(dst, name);
 
     get_weight_infos().push_back({dst, src, legacy_transposed});
@@ -49,62 +55,116 @@ struct ggml_tensor *create_weight_tensor(struct upscaler_context *uctx, struct g
 }
 
 // Helper to get bias tensor from model context, create tensor in compute_ctx
-struct ggml_tensor *create_bias_tensor(struct upscaler_context *uctx, struct ggml_context *compute_ctx, const char *name) {
+struct ggml_tensor *create_bias_tensor(struct upscaler_context *uctx,
+                                       struct ggml_context *compute_ctx, const char *name)
+{
     struct ggml_tensor *src = ggml_get_tensor(uctx->model_ctx, name);
-    if (!src) return NULL;
-    
-    struct ggml_tensor *dst =
-        ggml_new_tensor_4d(compute_ctx, src->type, 1, 1, src->ne[0], 1);
+    if (!src)
+        return NULL;
+
+    struct ggml_tensor *dst = ggml_new_tensor_4d(compute_ctx, src->type, 1, 1, src->ne[0], 1);
     ggml_set_name(dst, name);
-    
+
     // Store info for later loading
     get_weight_infos().push_back({dst, src, false});
-    
+
     return dst;
 }
 
-struct ggml_tensor *create_prelu_tensor(
-    struct upscaler_context *uctx, struct ggml_context *compute_ctx,
-    const char *name, int64_t channels) {
+struct ggml_tensor *create_prelu_tensor(struct upscaler_context *uctx,
+                                        struct ggml_context *compute_ctx, const char *name,
+                                        int64_t channels)
+{
     struct ggml_tensor *src = ggml_get_tensor(uctx->model_ctx, name);
-    if (!src || src->ne[0] != channels) {
+    if (!src || src->ne[0] != channels)
+    {
         return NULL;
     }
 
-    struct ggml_tensor *dst =
-        ggml_new_tensor_4d(compute_ctx, src->type, 1, 1, channels, 1);
+    struct ggml_tensor *dst = ggml_new_tensor_4d(compute_ctx, src->type, 1, 1, channels, 1);
     ggml_set_name(dst, name);
     get_weight_infos().push_back({dst, src, false});
     return dst;
 }
 
-struct ggml_tensor *apply_prelu(struct ggml_context *ctx,
-                                       struct ggml_tensor *input,
-                                       struct ggml_tensor *weight) {
+struct ggml_tensor *apply_prelu(struct ggml_context *ctx, struct ggml_tensor *input,
+                                struct ggml_tensor *weight)
+{
     struct ggml_tensor *positive = ggml_relu(ctx, input);
     struct ggml_tensor *negative = ggml_sub(ctx, input, positive);
     return ggml_add(ctx, positive, ggml_mul(ctx, negative, weight));
 }
 
+bool upscaler_alloc_weight_buffer(struct upscaler_context *uctx,
+                                  ggml_backend_buffer_t *out_buffer)
+{
+    if (!out_buffer)
+    {
+        return false;
+    }
+    *out_buffer = NULL;
+    if (!uctx || !uctx->backend)
+    {
+        return false;
+    }
+
+    auto &weight_infos = get_weight_infos();
+    if (weight_infos.empty())
+    {
+        return true;
+    }
+
+    std::vector<struct ggml_tensor *> weight_tensors;
+    weight_tensors.reserve(weight_infos.size());
+    for (const auto &info : weight_infos)
+    {
+        if (info.dst_tensor && !info.dst_tensor->data && !info.dst_tensor->view_src)
+        {
+            weight_tensors.push_back(info.dst_tensor);
+        }
+    }
+    if (weight_tensors.empty())
+    {
+        return true;
+    }
+
+    ggml_backend_buffer_type_t buf_type = ggml_backend_get_default_buffer_type(uctx->backend);
+    ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer_n(
+        buf_type, weight_tensors.data(), (int)weight_tensors.size());
+    if (!buf)
+    {
+        return false;
+    }
+    *out_buffer = buf;
+    return true;
+}
+
 // Load all weight data into allocated graph tensors
-bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgraph *graph) {
+bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgraph *graph)
+{
     (void)graph;
     auto &weight_infos = get_weight_infos();
-    if (weight_infos.empty()) {
+    if (weight_infos.empty())
+    {
         return true;
     }
 
     // Check if model weights are already on GPU (persistent weights)
     bool use_gpu_copy = false;
-    if (uctx && uctx->backend) {
+    if (uctx && uctx->backend)
+    {
         ggml_backend_dev_t backend_dev = ggml_backend_get_device(uctx->backend);
-        if (backend_dev) {
+        if (backend_dev)
+        {
             // Check if source tensors are already on GPU
-            for (const auto &info : weight_infos) {
-                if (info.src_tensor && info.src_tensor->data && info.src_tensor->buffer) {
+            for (const auto &info : weight_infos)
+            {
+                if (info.src_tensor && info.src_tensor->data && info.src_tensor->buffer)
+                {
                     ggml_backend_buffer_t src_buffer = info.src_tensor->buffer;
                     ggml_backend_buffer_type_t src_buft = ggml_backend_buffer_get_type(src_buffer);
-                    if (src_buft && ggml_backend_buft_get_device(src_buft) == backend_dev) {
+                    if (src_buft && ggml_backend_buft_get_device(src_buft) == backend_dev)
+                    {
                         use_gpu_copy = true;
                         break;
                     }
@@ -113,31 +173,36 @@ bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgra
         }
     }
 
-    for (const auto &info : weight_infos) {
-        if (!info.dst_tensor) {
+    for (const auto &info : weight_infos)
+    {
+        if (!info.dst_tensor)
+        {
             weight_infos.clear();
             return false;
         }
 
         const size_t dst_size = ggml_nbytes(info.dst_tensor);
-        if (!info.constant_data.empty()) {
-            if (info.constant_data.size() != dst_size) {
+        if (!info.constant_data.empty())
+        {
+            if (info.constant_data.size() != dst_size)
+            {
                 weight_infos.clear();
                 return false;
             }
-            ggml_backend_tensor_set(info.dst_tensor, info.constant_data.data(), 0,
-                                    dst_size);
+            ggml_backend_tensor_set(info.dst_tensor, info.constant_data.data(), 0, dst_size);
             continue;
         }
 
-        if (!info.src_tensor || !info.src_tensor->data ||
-            ggml_nbytes(info.src_tensor) != dst_size) {
+        if (!info.src_tensor || !info.src_tensor->data || ggml_nbytes(info.src_tensor) != dst_size)
+        {
             weight_infos.clear();
             return false;
         }
         const size_t src_size = ggml_nbytes(info.src_tensor);
-        if (info.legacy_transposed) {
-            if (info.src_tensor->type != GGML_TYPE_F32) {
+        if (info.legacy_transposed)
+        {
+            if (info.src_tensor->type != GGML_TYPE_F32)
+            {
                 weight_infos.clear();
                 return false;
             }
@@ -147,31 +212,35 @@ bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgra
             const int64_t kW = info.src_tensor->ne[3];
             const float *src = (const float *)info.src_tensor->data;
             std::vector<float> converted(src_size / sizeof(float));
-            for (int64_t oc = 0; oc < out_ch; ++oc) {
-                for (int64_t ic = 0; ic < in_ch; ++ic) {
-                    for (int64_t kh = 0; kh < kH; ++kh) {
-                        for (int64_t kw = 0; kw < kW; ++kw) {
+            for (int64_t oc = 0; oc < out_ch; ++oc)
+            {
+                for (int64_t ic = 0; ic < in_ch; ++ic)
+                {
+                    for (int64_t kh = 0; kh < kH; ++kh)
+                    {
+                        for (int64_t kw = 0; kw < kW; ++kw)
+                        {
                             const int64_t src_idx =
-                                kw * kH * in_ch * out_ch +
-                                kh * in_ch * out_ch + ic * out_ch + oc;
+                                kw * kH * in_ch * out_ch + kh * in_ch * out_ch + ic * out_ch + oc;
                             const int64_t dst_idx =
-                                oc * in_ch * kH * kW + ic * kH * kW +
-                                kh * kW + kw;
+                                oc * in_ch * kH * kW + ic * kH * kW + kh * kW + kw;
                             converted[dst_idx] = src[src_idx];
                         }
                     }
                 }
             }
-            ggml_backend_tensor_set(info.dst_tensor, converted.data(), 0,
-                                    dst_size);
-        } else if (use_gpu_copy && uctx && uctx->backend) {
+            ggml_backend_tensor_set(info.dst_tensor, converted.data(), 0, dst_size);
+        }
+        else if (use_gpu_copy && uctx && uctx->backend)
+        {
             // GPU-to-GPU copy (persistent weights) - much faster than CPU→GPU
-            ggml_backend_tensor_copy_async(uctx->backend, uctx->backend,
-                                          info.src_tensor, info.dst_tensor);
-        } else {
+            ggml_backend_tensor_copy_async(uctx->backend, uctx->backend, info.src_tensor,
+                                           info.dst_tensor);
+        }
+        else
+        {
             // CPU-to-GPU copy (standard path)
-            ggml_backend_tensor_set(info.dst_tensor, info.src_tensor->data, 0,
-                                    src_size);
+            ggml_backend_tensor_set(info.dst_tensor, info.src_tensor->data, 0, src_size);
         }
     }
 
@@ -181,47 +250,57 @@ bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgra
 
 // Upload all model weights from model_ctx (CPU) to GPU backend
 // Called once at model load time for persistent weights
-bool upscaler_upload_model_weights_to_gpu(struct upscaler_context *uctx) {
-    if (!uctx || !uctx->model_ctx || !uctx->backend) {
+bool upscaler_upload_model_weights_to_gpu(struct upscaler_context *uctx)
+{
+    if (!uctx || !uctx->model_ctx || !uctx->backend)
+    {
         return false;
     }
 
     // Only upload if backend is not CPU
     ggml_backend_dev_t backend_dev = ggml_backend_get_device(uctx->backend);
-    if (!backend_dev) {
+    if (!backend_dev)
+    {
         return true; // CPU backend, nothing to do
     }
 
     // Get default buffer type for the backend
     ggml_backend_buffer_type_t buf_type = ggml_backend_get_default_buffer_type(uctx->backend);
-    if (!buf_type) {
+    if (!buf_type)
+    {
         return false;
     }
 
     // Collect all weight tensors that need GPU buffers
     std::vector<struct ggml_tensor *> weight_tensors;
     struct ggml_tensor *tensor = ggml_get_first_tensor(uctx->model_ctx);
-    while (tensor) {
-        if (tensor->data && ggml_nbytes(tensor) > 0) {
+    while (tensor)
+    {
+        if (tensor->data && ggml_nbytes(tensor) > 0)
+        {
             weight_tensors.push_back(tensor);
         }
         tensor = ggml_get_next_tensor(uctx->model_ctx, tensor);
     }
 
-    if (weight_tensors.empty()) {
+    if (weight_tensors.empty())
+    {
         return true;
     }
 
     // Allocate a single GPU buffer for all weight tensors
     ggml_backend_buffer_t gpu_buffer = ggml_backend_buft_alloc_buffer_n(
         buf_type, weight_tensors.data(), (int)weight_tensors.size());
-    if (!gpu_buffer) {
+    if (!gpu_buffer)
+    {
         return false;
     }
 
     // Initialize each tensor in the GPU buffer and copy data
-    for (struct ggml_tensor *t : weight_tensors) {
-        if (ggml_backend_buffer_init_tensor(gpu_buffer, t) == GGML_STATUS_SUCCESS) {
+    for (struct ggml_tensor *t : weight_tensors)
+    {
+        if (ggml_backend_buffer_init_tensor(gpu_buffer, t) == GGML_STATUS_SUCCESS)
+        {
             ggml_backend_tensor_set(t, t->data, 0, ggml_nbytes(t));
         }
     }
@@ -232,19 +311,29 @@ bool upscaler_upload_model_weights_to_gpu(struct upscaler_context *uctx) {
     return true;
 }
 
-struct ggml_cgraph *upscaler_build_interpolation_graph(struct ggml_context *ctx, struct ggml_tensor *input, int out_H, int out_W, upscaler_scale_mode mode) {
+struct ggml_cgraph *upscaler_build_interpolation_graph(struct ggml_context *ctx,
+                                                       struct ggml_tensor *input, int out_H,
+                                                       int out_W, upscaler_scale_mode mode)
+{
     struct ggml_cgraph *gf = ggml_new_graph(ctx);
 
     uint32_t ggml_mode = GGML_SCALE_MODE_BILINEAR;
-    switch (mode) {
-        case UPSCALER_SCALE_MODE_NEAREST: ggml_mode = GGML_SCALE_MODE_NEAREST; break;
-        case UPSCALER_SCALE_MODE_BILINEAR: ggml_mode = GGML_SCALE_MODE_BILINEAR; break;
-        case UPSCALER_SCALE_MODE_BICUBIC: ggml_mode = GGML_SCALE_MODE_BICUBIC; break;
+    switch (mode)
+    {
+        case UPSCALER_SCALE_MODE_NEAREST:
+            ggml_mode = GGML_SCALE_MODE_NEAREST;
+            break;
+        case UPSCALER_SCALE_MODE_BILINEAR:
+            ggml_mode = GGML_SCALE_MODE_BILINEAR;
+            break;
+        case UPSCALER_SCALE_MODE_BICUBIC:
+            ggml_mode = GGML_SCALE_MODE_BICUBIC;
+            break;
     }
 
-    struct ggml_tensor *result = ggml_interpolate(ctx, input,
-        out_W, out_H, input->ne[2], input->ne[3],
-        ggml_mode | GGML_SCALE_FLAG_ALIGN_CORNERS);
+    struct ggml_tensor *result =
+        ggml_interpolate(ctx, input, out_W, out_H, input->ne[2], input->ne[3],
+                         ggml_mode | GGML_SCALE_FLAG_ALIGN_CORNERS);
 
     ggml_set_name(result, "output");
     ggml_set_output(result);
@@ -253,12 +342,15 @@ struct ggml_cgraph *upscaler_build_interpolation_graph(struct ggml_context *ctx,
     return gf;
 }
 
-bool upscaler_build_model_graph(struct upscaler_context *uctx) {
-    if (!uctx || !uctx->gguf_ctx || !uctx->model_ctx) {
+bool upscaler_build_model_graph(struct upscaler_context *uctx)
+{
+    if (!uctx || !uctx->gguf_ctx || !uctx->model_ctx)
+    {
         return false;
     }
-    
-    switch (uctx->model_type) {
+
+    switch (uctx->model_type)
+    {
         case UPSCALER_MODEL_REALESRGAN:
         case UPSCALER_MODEL_ESRGAN:
         case UPSCALER_MODEL_WAIFU2X:
@@ -278,19 +370,26 @@ bool upscaler_build_model_graph(struct upscaler_context *uctx) {
     }
 }
 
-struct ggml_cgraph *upscaler_build_model_graph_runtime(struct upscaler_context *uctx, struct ggml_context *compute_ctx, struct ggml_tensor *input_tensor, int out_H, int out_W, upscaler_scale_mode mode, int batch_size) {
+struct ggml_cgraph *upscaler_build_model_graph_runtime(struct upscaler_context *uctx,
+                                                       struct ggml_context *compute_ctx,
+                                                       struct ggml_tensor *input_tensor, int out_H,
+                                                       int out_W, upscaler_scale_mode mode,
+                                                       int batch_size)
+{
     (void)mode;
-    (void)batch_size;  // Input tensor already has batch dimension
-    
+    (void)batch_size; // Input tensor already has batch dimension
+
     get_weight_infos().clear();
-    
-    if (!uctx || !uctx->gguf_ctx || !uctx->model_ctx || !compute_ctx || !input_tensor) {
+
+    if (!uctx || !uctx->gguf_ctx || !uctx->model_ctx || !compute_ctx || !input_tensor)
+    {
         return NULL;
     }
-    
+
     struct ggml_cgraph *graph = NULL;
-    
-    switch (uctx->model_type) {
+
+    switch (uctx->model_type)
+    {
         case UPSCALER_MODEL_REALESRGAN:
             graph = build_realesrgan_graph_runtime(uctx, compute_ctx, input_tensor, out_H, out_W);
             break;
@@ -333,6 +432,6 @@ struct ggml_cgraph *upscaler_build_model_graph_runtime(struct upscaler_context *
         default:
             return NULL;
     }
-    
+
     return graph;
 }
