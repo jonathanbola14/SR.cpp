@@ -237,28 +237,22 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         *out_dst_w = *out_src_w * scale;
         *out_dst_h = *out_src_h * scale;
 
-        // Extract tile from input (NHWC format) - only if tile_input is not null
+        // Extract tile from input (NHWC format) - only if tile_input is not null.
+        // In NHWC a tile row is a contiguous segment of an input row, so this is
+        // one memcpy per row instead of per-element/per-channel scalar copies.
         if (tile_input)
         {
+            const size_t row_bytes = (size_t)*out_src_w * C * sizeof(float);
             for (int n = 0; n < N; n++)
             {
-                for (int c = 0; c < C; c++)
+                for (int y = 0; y < *out_src_h; y++)
                 {
-                    for (int y = 0; y < *out_src_h; y++)
-                    {
-                        for (int x = 0; x < *out_src_w; x++)
-                        {
-                            size_t src_idx = ((size_t)n * H * W + (size_t)(*out_src_y + y) * W +
-                                              (size_t)(*out_src_x + x)) *
-                                                 C +
-                                             c;
-                            size_t dst_idx = ((size_t)n * (*out_src_h) * (*out_src_w) +
-                                              (size_t)y * (*out_src_w) + x) *
-                                                 C +
-                                             c;
-                            tile_input[dst_idx] = float_input[src_idx];
-                        }
-                    }
+                    const float *src_row =
+                        float_input +
+                        (((size_t)n * H + (size_t)(*out_src_y + y)) * W + (size_t)*out_src_x) * C;
+                    float *dst_row =
+                        tile_input + (((size_t)n * (*out_src_h) + (size_t)y) * (*out_src_w)) * C;
+                    memcpy(dst_row, src_row, row_bytes);
                 }
             }
         }
@@ -308,8 +302,14 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         {
             return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
         }
-        prepare_tile(tile_idx, slot->input_buffer, &src_x, &src_y, &src_w, &src_h, &dst_x, &dst_y,
-                     &dst_w, &dst_h);
+        // Batched slots only retained the last tile's input, so re-extract this
+        // tile. Single-tile slots already hold their tile in input_buffer (see
+        // upscaler_async_slot_submit) and src_*/dst_* params are already set.
+        if (batch_size > 1)
+        {
+            prepare_tile(tile_idx, slot->input_buffer, &src_x, &src_y, &src_w, &src_h, &dst_x,
+                         &dst_y, &dst_w, &dst_h);
+        }
         bool finite_output = std::all_of(ggml_tile_output, ggml_tile_output + tile_output_elements,
                                          [](float value) { return std::isfinite(value); });
         if (finite_output)
@@ -395,23 +395,24 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
 
         // Profile stitch (dtype conversion + memcpy)
         double t0 = upscaler_profile_now_ms();
-        size_t pixel_size = (size_t)out_C * output_element_size;
         const char *tile_bytes = (const char *)tile_output_data;
         char *output_bytes = (char *)output;
 
+        // The core region is rectangular and both buffers are NHWC, so copy one
+        // contiguous span per row instead of one memcpy per pixel.
+        const size_t row_bytes =
+            (size_t)(core_tile_x_end - core_tile_x_start) * out_C * output_element_size;
         for (int n = 0; n < N; n++)
         {
             for (int y = core_tile_y_start; y < core_tile_y_end; y++)
             {
-                for (int x = core_tile_x_start; x < core_tile_x_end; x++)
-                {
-                    size_t src_idx = ((size_t)n * dst_h + y) * dst_w + x;
-                    src_idx *= out_C;
-                    size_t dst_idx = ((size_t)n * out_H + dst_y + y) * out_W + dst_x + x;
-                    dst_idx *= out_C;
-                    memcpy(output_bytes + dst_idx * output_element_size,
-                           tile_bytes + src_idx * output_element_size, pixel_size);
-                }
+                const char *src_row =
+                    tile_bytes + (((size_t)n * dst_h + y) * dst_w + core_tile_x_start) * out_C *
+                                     output_element_size;
+                char *dst_row = output_bytes + (((size_t)n * out_H + dst_y + y) * out_W + dst_x +
+                                                core_tile_x_start) *
+                                                   out_C * output_element_size;
+                memcpy(dst_row, src_row, row_bytes);
             }
         }
         upscaler_profile_accum(&g_profile_data.stitch_ms, t0);

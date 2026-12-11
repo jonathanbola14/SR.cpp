@@ -77,6 +77,15 @@ int upscaler_async_slot_submit(struct upscaler_async_slot *slot,
     upscaler_nhwc_to_ggml(tile_input, batch_ptr, N, src_h, src_w, C);
     slot->batch_count++;
 
+    // For single-tile slots, retain the NHWC tile in input_buffer (used as the
+    // residual input at stitch time) so stitching does not re-extract it from
+    // the full image. Batched slots re-extract per tile at stitch time, since
+    // input_buffer can only hold the last accumulated tile.
+    if (slot->batch_size == 1 && slot->input_buffer)
+    {
+        memcpy(slot->input_buffer, tile_input, tile_input_size);
+    }
+
     // If batch not full, return success but not submitted yet
     if (slot->batch_count < slot->batch_size)
     {
