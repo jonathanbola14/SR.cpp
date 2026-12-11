@@ -1,7 +1,8 @@
 // Automatic tiling heuristics (memory-budgeted tile sizing)
 #include <algorithm>
-#include <cstdint>
 #include <climits>
+#include <cstdint>
+#include <vector>
 
 #include "processing_internal.h"
 
@@ -9,8 +10,44 @@
 // Auto-Tiling Optimization (Memory-Efficient + Fast Generation)
 // ============================================================================
 
-size_t upscaler_estimate_tile_memory(struct upscaler_context *ctx, int tw, int th, int scale,
-                                            upscaler_scale_mode mode)
+// Cache of upscaler_estimate_tile_memory() results. Each uncached estimate
+// builds a full graph and reserves its backend buffers, so the candidate
+// probes of upscaler_suggest_tiling() (full image + binary-search steps) are
+// expensive when repeated per call (e.g. every video frame). Estimates depend
+// only on the loaded model/backend and the probed shape, so they are cached
+// on the context; the available-memory budget is still queried fresh on
+// every suggest_tiling() call. Only successful estimates are cached, so a
+// transient allocation failure never poisons the cache.
+static constexpr size_t UPSCALER_TILE_MEM_CACHE_MAX = 32;
+
+struct upscaler_tile_mem_cache_entry
+{
+    int tw;
+    int th;
+    int scale;
+    upscaler_scale_mode mode;
+    uint64_t last_use;
+    size_t mem_bytes;
+};
+
+struct upscaler_tile_mem_cache
+{
+    std::vector<upscaler_tile_mem_cache_entry> entries;
+    uint64_t tick = 0;
+};
+
+void upscaler_free_tile_mem_cache(struct upscaler_context *ctx)
+{
+    if (!ctx || !ctx->tile_mem_cache)
+    {
+        return;
+    }
+    delete static_cast<upscaler_tile_mem_cache *>(ctx->tile_mem_cache);
+    ctx->tile_mem_cache = NULL;
+}
+
+static size_t upscaler_compute_tile_memory(struct upscaler_context *ctx, int tw, int th, int scale,
+                                           upscaler_scale_mode mode)
 {
     struct ggml_init_params params = {
         .mem_size = upscaler_compute_context_size(ctx),
@@ -55,6 +92,47 @@ size_t upscaler_estimate_tile_memory(struct upscaler_context *ctx, int tw, int t
 
     ggml_gallocr_free(allocr);
     ggml_free(tmp_ctx);
+    return mem_bytes;
+}
+
+size_t upscaler_estimate_tile_memory(struct upscaler_context *ctx, int tw, int th, int scale,
+                                     upscaler_scale_mode mode)
+{
+    auto *cache = static_cast<upscaler_tile_mem_cache *>(ctx->tile_mem_cache);
+    if (!cache)
+    {
+        cache = new upscaler_tile_mem_cache();
+        ctx->tile_mem_cache = cache;
+    }
+
+    for (auto &entry : cache->entries)
+    {
+        if (entry.tw == tw && entry.th == th && entry.scale == scale && entry.mode == mode)
+        {
+            entry.last_use = ++cache->tick;
+            return entry.mem_bytes;
+        }
+    }
+
+    size_t mem_bytes = upscaler_compute_tile_memory(ctx, tw, th, scale, mode);
+    if (mem_bytes == SIZE_MAX)
+    {
+        return mem_bytes;
+    }
+
+    if (cache->entries.size() >= UPSCALER_TILE_MEM_CACHE_MAX)
+    {
+        size_t lru_idx = 0;
+        for (size_t i = 1; i < cache->entries.size(); i++)
+        {
+            if (cache->entries[i].last_use < cache->entries[lru_idx].last_use)
+            {
+                lru_idx = i;
+            }
+        }
+        cache->entries.erase(cache->entries.begin() + lru_idx);
+    }
+    cache->entries.push_back({tw, th, scale, mode, ++cache->tick, mem_bytes});
     return mem_bytes;
 }
 

@@ -41,6 +41,9 @@ struct upscaler_context
     // Cache of pre-built tile graphs (owned by tile_graph.cpp, freed in upscaler_free)
     void *tile_graph_cache;
 
+    // Cache of tile-memory estimates (owned by tiling.cpp, freed in upscaler_free)
+    void *tile_mem_cache;
+
     // Model metadata
     char architecture[64];
     char author[128];
@@ -100,6 +103,7 @@ bool upscaler_upload_model_weights_to_gpu(struct upscaler_context *uctx);
 // src/processing/{tile_graph,async_pipeline}.cpp and are declared in
 // src/processing/processing_internal.h
 void upscaler_free_tile_graph_cache(struct upscaler_context *ctx);
+void upscaler_free_tile_mem_cache(struct upscaler_context *ctx);
 
 // Data type conversion
 void upscaler_convert_input_to_float32(const void *input, float *output, int N, int H, int W, int C,
