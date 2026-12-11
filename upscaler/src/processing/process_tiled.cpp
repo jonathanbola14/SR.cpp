@@ -262,6 +262,13 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     std::vector<std::vector<int>> slot_tile_indices(pipeline_depth);
     bool reported_non_finite_tile = false;
 
+    // The non-finite scan below costs a full pass over each tile's output and
+    // only exists to trigger the fresh-graph retry. UPSCALER_SKIP_FINITE_CHECK=1
+    // disables it (trusted models / throughput runs); the check stays on by
+    // default so retry-on-non-finite behavior is unchanged unless opted out.
+    const char *skip_finite_env = getenv("UPSCALER_SKIP_FINITE_CHECK");
+    bool check_finite_output = !(skip_finite_env && std::strcmp(skip_finite_env, "1") == 0);
+
     // Helper function to stitch a completed tile
     auto stitch_tile = [&](int slot_idx, int tile_idx, int src_x, int src_y, int src_w, int src_h,
                            int dst_x, int dst_y, int dst_w, int dst_h) -> int
@@ -310,7 +317,8 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
             prepare_tile(tile_idx, slot->input_buffer, &src_x, &src_y, &src_w, &src_h, &dst_x,
                          &dst_y, &dst_w, &dst_h);
         }
-        bool finite_output = std::all_of(ggml_tile_output, ggml_tile_output + tile_output_elements,
+        bool finite_output = !check_finite_output ||
+                             std::all_of(ggml_tile_output, ggml_tile_output + tile_output_elements,
                                          [](float value) { return std::isfinite(value); });
         if (finite_output)
         {
