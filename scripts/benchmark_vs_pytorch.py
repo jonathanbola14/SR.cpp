@@ -35,6 +35,10 @@ arquiteturas (RRDB canônico, DAT, RealPLKSR...) o lado PyTorch é pulado
 com aviso e só a biblioteca é medida.
 
 Exemplos:
+  # Padrão sem modelo: models/4x-UltraSharpV2.gguf (DAT), só biblioteca
+  # (não há .pth de referência para DAT, então o PyTorch é pulado)
+  python3 scripts/benchmark_vs_pytorch.py --quick
+
   # Real-ESRGAN general: torch (venv) vs biblioteca, modo rápido
   .venv/bin/python scripts/benchmark_vs_pytorch.py \\
       --pth models/realesr-general-x4v3.pth \\
@@ -437,7 +441,9 @@ def build_parser():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument(
-        "--gguf", help="modelo GGUF da biblioteca (default: <pth>.gguf ao lado do --pth)"
+        "--gguf",
+        help="modelo GGUF da biblioteca (default: <pth>.gguf ao lado do --pth; "
+        "sem --pth/--gguf, models/4x-UltraSharpV2.gguf)",
     )
     p.add_argument(
         "--pth", help="modelo PyTorch (.pth) de referência; sem ele, mede só a biblioteca"
@@ -498,6 +504,11 @@ def build_parser():
     return p
 
 
+# Modelo padrão quando nem --gguf nem --pth são informados (DAT 4x, só
+# biblioteca: não há referência PyTorch para ele no script).
+DEFAULT_GGUF_PATH = REPO_ROOT / "models" / "4x-UltraSharpV2.gguf"
+
+
 def resolve_gguf(args):
     if args.gguf:
         return Path(args.gguf)
@@ -505,7 +516,9 @@ def resolve_gguf(args):
         sibling = Path(args.pth).with_suffix(".gguf")
         if sibling.exists():
             return sibling
-    return None
+        # --pth explícito sem GGUF irmão: erro em vez de trocar de modelo.
+        return None
+    return DEFAULT_GGUF_PATH
 
 
 def main(argv=None):
@@ -547,8 +560,9 @@ def main(argv=None):
             if not gguf_path.exists():
                 print(f"ERRO: GGUF não encontrado: {gguf_path}", file=sys.stderr)
                 print(
-                    "Crie com scripts/convert_model.py ou build/test_model.gguf via "
-                    "examples/create_test_model.",
+                    "O padrão é models/4x-UltraSharpV2.gguf (gitignored: baixe-o "
+                    "para models/ ou converta com scripts/convert_model.py); "
+                    "alternativa: build/test_model.gguf via examples/create_test_model.",
                     file=sys.stderr,
                 )
                 return 2
