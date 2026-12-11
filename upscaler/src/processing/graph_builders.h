@@ -18,7 +18,12 @@ extern std::vector<WeightInfo> g_weight_infos;
 struct ggml_tensor *create_weight_tensor(struct upscaler_context *uctx, struct ggml_context *compute_ctx, const char *name);
 struct ggml_tensor *create_bias_tensor(struct upscaler_context *uctx, struct ggml_context *compute_ctx, const char *name);
 struct ggml_tensor *create_prelu_tensor(struct upscaler_context *uctx, struct ggml_context *compute_ctx, const char *name, int64_t channels);
-struct ggml_tensor *apply_prelu(struct ggml_context *ctx, struct ggml_tensor *input, struct ggml_tensor *weight);
+// Apply optional per-channel bias (may be NULL) followed by per-channel
+// PReLU. On the CPU backend with F32 contiguous tensors this is a single
+// fused custom op; elsewhere it falls back to relu/sub/mul/add passes.
+struct ggml_tensor *apply_prelu(struct upscaler_context *uctx, struct ggml_context *ctx,
+                                struct ggml_tensor *input, struct ggml_tensor *weight,
+                                struct ggml_tensor *bias);
 
 // Architecture-specific graph builders (runtime, weights not loaded yet)
 struct ggml_cgraph *build_srvgg_graph_runtime(

@@ -83,7 +83,15 @@ Test quirks:
 - Env vars: `UPSCALER_PROFILE=1` (per-call `build/galloc/weight_upload/input_upload/compute/output_download/
   stitch` timings; in the tiled path `compute_ms` = submit time + event wait in wait/download),
   `UPSCALER_DAT_DEBUG=1` (DAT tensor dumps), `UPSCALER_PIPELINE_DEPTH=1..4`,
-  `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile non-finite scan + fresh-graph retry when stitching).
+  `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile non-finite scan + fresh-graph retry when stitching),
+  `UPSCALER_NUM_THREADS=N` (CPU thread count).
+- **CPU thread count**: effective = `upscaler_set_num_threads()` > `UPSCALER_NUM_THREADS` env >
+  `hardware_concurrency` (resolved by `upscaler_effective_num_threads()` in `backend_manager.cpp`).
+  Applied to CPU backends at creation (`upscaler_apply_num_threads_to_backend`) and pushed to live
+  backends via a registry (unregistered in `upscaler_free()` before `ggml_backend_free`); the setter
+  is a plain int write in ggml, so call it between processing calls, not concurrently with compute.
+  SRVGG's bias+PReLU is one fused custom op on CPU/F32 (`apply_prelu` in `graph_common.cpp`), falling
+  back to the relu/sub/mul/add decomposition on other backends.
 - Known limitation: `process_tiled()` pre-builds at most 4 distinct tile sizes (`unique_sizes[4]`);
   image/tile geometries producing more distinct tile sizes fail with `GRAPH_BUILD_FAILED`.
 

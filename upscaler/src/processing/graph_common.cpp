@@ -1,3 +1,4 @@
+#include <ggml-cpu.h>
 #include <ggml.h>
 #include <gguf.h>
 
@@ -87,11 +88,67 @@ struct ggml_tensor *create_prelu_tensor(struct upscaler_context *uctx,
     return dst;
 }
 
-struct ggml_tensor *apply_prelu(struct ggml_context *ctx, struct ggml_tensor *input,
-                                struct ggml_tensor *weight)
+// Fused bias+PReLU kernel (CPU, F32, contiguous, in-place):
+// dst = prelu(a + bias_c) with per-channel slope/bias (slope/bias tensors are
+// [1, 1, C, 1] in ggml layout [W, H, C, N]). Work is partitioned by rows
+// (ne[1] * ne[2] * ne[3]) across ith/nth threads.
+static void prelu_bias_custom3_op(struct ggml_tensor *dst, const struct ggml_tensor *a,
+                                  const struct ggml_tensor *slope, const struct ggml_tensor *bias,
+                                  int ith, int nth, void *userdata)
 {
-    struct ggml_tensor *positive = ggml_relu(ctx, input);
-    struct ggml_tensor *negative = ggml_sub(ctx, input, positive);
+    (void)userdata;
+    const int64_t ne0 = a->ne[0];
+    const int64_t ne1 = a->ne[1];
+    const int64_t rows_total = a->ne[1] * a->ne[2] * a->ne[3];
+    const int64_t rows_per_thread = (rows_total + nth - 1) / nth;
+    const int64_t row_start = (int64_t)ith * rows_per_thread;
+    const int64_t row_end = row_start + rows_per_thread < rows_total ? row_start + rows_per_thread
+                                                                     : rows_total;
+    const float *slope_data = (const float *)slope->data;
+    const float *bias_data = (const float *)bias->data;
+    for (int64_t row = row_start; row < row_end; row++)
+    {
+        const int64_t i1 = row % ne1;
+        const int64_t channel = (row / ne1) % a->ne[2];
+        const int64_t i3 = row / (ne1 * a->ne[2]);
+        const float s = slope_data[channel * (slope->nb[2] / sizeof(float))];
+        const float b = bias_data[channel * (bias->nb[2] / sizeof(float))];
+        float *dst_row =
+            (float *)((char *)dst->data + i1 * dst->nb[1] + channel * dst->nb[2] + i3 * dst->nb[3]);
+        const float *src_row = (const float *)((const char *)a->data + i1 * a->nb[1] +
+                                               channel * a->nb[2] + i3 * a->nb[3]);
+        for (int64_t i0 = 0; i0 < ne0; i0++)
+        {
+            const float v = src_row[i0] + b;
+            dst_row[i0] = v > 0.0f ? v : s * v;
+        }
+    }
+}
+
+struct ggml_tensor *apply_prelu(struct upscaler_context *uctx, struct ggml_context *ctx,
+                                struct ggml_tensor *input, struct ggml_tensor *weight,
+                                struct ggml_tensor *bias)
+{
+    // Fast path: one fused in-place pass instead of add+relu+sub+mul+add
+    // (5 full-tensor sweeps per layer). Custom ops only exist on the CPU
+    // backend (no scheduler splits graphs by backend), so other backends
+    // keep the portable decomposition below with identical semantics.
+    const bool fused_cpu =
+        uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) && bias &&
+        input->type == GGML_TYPE_F32 && weight->type == GGML_TYPE_F32 &&
+        bias->type == GGML_TYPE_F32 && ggml_is_contiguous(input) &&
+        ggml_is_contiguous(weight) && ggml_is_contiguous(bias) && weight->ne[0] == 1 &&
+        weight->ne[1] == 1 && weight->ne[3] == 1 && weight->ne[2] == input->ne[2] &&
+        bias->ne[0] == 1 && bias->ne[1] == 1 && bias->ne[3] == 1 && bias->ne[2] == input->ne[2];
+    if (fused_cpu)
+    {
+        return ggml_map_custom3_inplace(ctx, input, weight, bias, prelu_bias_custom3_op,
+                                        GGML_N_TASKS_MAX, NULL);
+    }
+
+    struct ggml_tensor *x = bias ? ggml_add(ctx, input, bias) : input;
+    struct ggml_tensor *positive = ggml_relu(ctx, x);
+    struct ggml_tensor *negative = ggml_sub(ctx, x, positive);
     return ggml_add(ctx, positive, ggml_mul(ctx, negative, weight));
 }
 

@@ -19,7 +19,6 @@ struct ggml_cgraph *build_srvgg_graph_runtime(
             return NULL;
         }
         x = ggml_conv_2d(ctx, weight, x, 1, 1, 1, 1, 1, 1);
-        x = ggml_add(ctx, x, bias);
         char activation_name[32];
         snprintf(activation_name, sizeof(activation_name), "body.%d.weight",
                  layer + 1);
@@ -28,7 +27,8 @@ struct ggml_cgraph *build_srvgg_graph_runtime(
         if (!activation) {
             return NULL;
         }
-        x = apply_prelu(ctx, x, activation);
+        // Bias+PReLU fused on CPU (single pass), decomposed elsewhere.
+        x = apply_prelu(uctx, ctx, x, activation, bias);
     }
 
     struct ggml_tensor *final_weight =

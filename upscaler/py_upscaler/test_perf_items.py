@@ -460,6 +460,11 @@ def test_item3_real_model_repeated_direct_calls():
         outs = [ctx.upscale(img) for _ in range(3)]
         for out in outs:
             assert np.isfinite(out).all()
+        # Pin the output level: guards the fused bias+PReLU fast path
+        # (CPU custom op) against channel-mapping mistakes that repeats
+        # alone would not catch. Reference value from the pre-fusion
+        # decomposition on this image (bit-identical output verified).
+        assert abs(float(outs[0].mean()) - 0.509970) < 5e-4
         assert np.array_equal(outs[0], outs[1])
         assert np.array_equal(outs[1], outs[2])
 
