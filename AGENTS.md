@@ -59,6 +59,30 @@ Test quirks:
   residual must be added **inside** the graph builder.
 - Async API: `upscaler_process_async()` + `upscaler_wait()`.
 - Backend selection via C API enum: `AUTO, CPU, CUDA, VULKAN, METAL, OPENCL, SYCL`.
+- **Tiled pipeline is truly async** (`process_tiled.cpp` + `async_pipeline.cpp`): slot submission is
+  `ggml_backend_graph_compute_async()` + event record on the graph's event; download happens only in
+  `upscaler_async_slot_wait_and_download()`. Slots share cached tile graphs by size, so reuse is serialized:
+  before overwriting a graph's input, submit waits/downloads the previous tile on it (`busy_slot` +
+  event sync), and a slot stays occupied (`output_ready`) until its tile is stitched. CPU backend has no
+  events (compute is synchronous there) — fallback is a plain backend synchronize.
+- **Tile graph cache** (`tile_graph.cpp`): pre-built tile graphs live on the context (`tile_graph_cache`),
+  keyed by `(N, src_w, src_h, C, scale, mode, effective batch)`, bounded to 4 entries LRU (same as the old
+  per-call peak), freed in `upscaler_free()`. `process_tiled()` borrows them — **do not free** cached graphs
+  in its cleanup. Single-tile slots retain their NHWC tile in `slot->input_buffer` at submit time so stitch
+  doesn't re-extract it; batched slots (`batch_size > 1`) still re-extract per tile at stitch.
+- **`upscaler_process_with_options()` without tiling delegates to `upscaler_process_ex()`** (graph cache by
+  shape/mode + persistent `scratch_input`/`scratch_output` on the ctx, freed in `upscaler_free()`). Don't
+  rebuild the graph there — it also must not free `compute_ctx` behind `process_ex`'s cache.
+- **Auto-tiling estimates are cached** (`tiling.cpp`): `upscaler_estimate_tile_memory()` results are memoised
+  on the ctx (`tile_mem_cache`, keyed by `(tw, th, scale, mode)`, 32-entry LRU, successes only) because each
+  probe builds a graph and reserves backend buffers. The device-memory budget itself is queried fresh on
+  every `upscaler_suggest_tiling()` call.
+- Env vars: `UPSCALER_PROFILE=1` (per-call `build/galloc/weight_upload/input_upload/compute/output_download/
+  stitch` timings; in the tiled path `compute_ms` = submit time + event wait in wait/download),
+  `UPSCALER_DAT_DEBUG=1` (DAT tensor dumps), `UPSCALER_PIPELINE_DEPTH=1..4`,
+  `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile non-finite scan + fresh-graph retry when stitching).
+- Known limitation: `process_tiled()` pre-builds at most 4 distinct tile sizes (`unique_sizes[4]`);
+  image/tile geometries producing more distinct tile sizes fail with `GRAPH_BUILD_FAILED`.
 
 ## Supported model architectures
 
