@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Convert Super Resolution PyTorch models to GGUF format.
-Supports: Real-ESRGAN, ESRGAN, SRVGG, HAT, RCAN, SRCNN, SwinIR, BasicVSR, IconVSR, Swin2SR, Waifu2x
+Supports: Real-ESRGAN, ESRGAN, SRVGG, HAT, RCAN, SRCNN, SwinIR, BasicVSR, IconVSR, Swin2SR, Waifu2x, DAT, RealPLKSR
 """
 import argparse
 import torch
@@ -26,6 +26,7 @@ ARCHITECTURE_MAP = {
     "swin2sr": "swin2sr",
     "waifu2x": "waifu2x",
     "dat": "dat",
+    "realplksr": "realplksr",
     "custom": "custom",  # Generic/unknown - uses custom graph builder
 }
 
