@@ -61,6 +61,16 @@ set(PROCESSING_SOURCES
 set(GRAPH_COMMON
     src/processing/graph_common.cpp
 )
+# graph_common.cpp hosts the hand-written CPU kernels (fused bias+PReLU,
+# direct conv2d). They rely on optimization (unrolling/register allocation)
+# even in a Debug build -- at -O0 the register-blocked conv spills every
+# accumulator to the stack and is slower than the ggml path it replaces.
+# ggml-cpu already forces its own optimization level per backend variant;
+# mirror that here for this one file.
+if(NOT MSVC)
+    set_source_files_properties(src/processing/graph_common.cpp
+        PROPERTIES COMPILE_OPTIONS "-O3")
+endif()
 set(GRAPH_ARCHS
     src/processing/graph_archs/graph_srvgg.cpp
     src/processing/graph_archs/graph_realesrgan.cpp

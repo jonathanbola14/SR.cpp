@@ -24,6 +24,12 @@ struct ggml_tensor *create_prelu_tensor(struct upscaler_context *uctx, struct gg
 struct ggml_tensor *apply_prelu(struct upscaler_context *uctx, struct ggml_context *ctx,
                                 struct ggml_tensor *input, struct ggml_tensor *weight,
                                 struct ggml_tensor *bias);
+// 3x3 convolution, stride 1, pad 1, dilation 1, groups 1. On the CPU
+// backend with F32 contiguous input/weight this is a single direct
+// (register-blocked, no im2col) custom op; elsewhere it falls back to
+// ggml_conv_2d with identical parameters.
+struct ggml_tensor *apply_conv2d_direct(struct upscaler_context *uctx, struct ggml_context *ctx,
+                                        struct ggml_tensor *input, struct ggml_tensor *weight);
 
 // Architecture-specific graph builders (runtime, weights not loaded yet)
 struct ggml_cgraph *build_srvgg_graph_runtime(

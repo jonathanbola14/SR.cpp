@@ -478,6 +478,36 @@ def test_item3_real_model_repeated_direct_calls():
         del ctx
 
 
+def test_srvgg_direct_conv_odd_sizes():
+    """Direct CPU conv kernel (apply_conv2d_direct) must cover odd widths,
+    tiny heights and batches deterministically and finitely.
+
+    The register-blocked kernel splits each row into 16-wide AVX tiles,
+    one overlapping right-edge tile, and scalar pad-edge columns; widths
+    like 17/19/33 exercise the remainder paths (and W<18 the scalar-only
+    path). Skipped without the real SRVGG .gguf (gitignored), like item3.
+    """
+    if not REAL_SRVGG_GGUF.exists():
+        pytest.skip(f"Real SRVGG model not found: {REAL_SRVGG_GGUF}")
+    ctx = upscaler.UpscalerContext()
+    ctx.load_model(str(REAL_SRVGG_GGUF), backend=upscaler.BackendType.CPU)
+    try:
+        for h, w in [(2, 2), (1, 3), (17, 19), (18, 18), (19, 20), (33, 17)]:
+            img = rng_image(h, w, seed=200 + h)
+            out1 = ctx.upscale(img)
+            out2 = ctx.upscale(img)
+            assert out1.shape == (h * 4, w * 4, 3)
+            assert np.isfinite(out1).all()
+            assert np.array_equal(out1, out2)
+        batch = rng_image(17, 19, seed=207)[np.newaxis].repeat(2, axis=0)
+        out_batch = ctx.upscale(batch)
+        assert out_batch.shape == (2, 68, 76, 3)
+        assert np.isfinite(out_batch).all()
+        assert np.array_equal(out_batch[0], out_batch[1])
+    finally:
+        del ctx
+
+
 def test_item3_cancel_at_half(ctx_auto):
     img = rng_image(64, 64, seed=16)
     expected = ctx_auto.upscale_with_options(img)
