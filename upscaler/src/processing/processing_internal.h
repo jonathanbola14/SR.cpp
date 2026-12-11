@@ -39,6 +39,8 @@ bool upscaler_store_model_output(struct upscaler_context *ctx, struct ggml_tenso
 // ---- tile_graph.cpp ----
 size_t upscaler_compute_context_size(const struct upscaler_context *ctx);
 
+struct upscaler_async_slot;
+
 // Pre-built graph for a specific tile size
 struct upscaler_tile_graph
 {
@@ -51,6 +53,9 @@ struct upscaler_tile_graph
     ggml_backend_buffer_t weight_buffer;
     struct ggml_gallocr *allocr;
     struct ggml_backend_event *event;
+    // Async pipeline: slot whose compute is currently queued on this graph
+    // (graphs are shared between slots; see upscaler_async_slot_submit).
+    struct upscaler_async_slot *busy_slot;
 };
 
 void upscaler_tile_graph_init(struct upscaler_tile_graph *tg);
@@ -80,6 +85,9 @@ struct upscaler_async_slot
     int batch_count;                   // Number of tiles accumulated in current batch
     int batch_size;                    // Target batch size (from tiling config)
     bool in_flight;                    // True if compute_async submitted, waiting for event
+    bool output_ready;                 // True once output_buffer holds the downloaded
+                                       // result and the tile is waiting to be stitched;
+                                       // keeps the slot occupied until stitching frees it
     struct upscaler_tile_graph *graph; // Borrowed graph for this tile
 };
 

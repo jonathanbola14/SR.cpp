@@ -15,11 +15,21 @@ void upscaler_async_slot_init(struct upscaler_async_slot *slot, size_t max_tile_
     slot->batch_count = 0;
     slot->batch_size = batch_size;
     slot->in_flight = false;
+    slot->output_ready = false;
     slot->graph = NULL;
 }
 
 void upscaler_async_slot_free(struct upscaler_async_slot *slot)
 {
+    // Never leave a cached graph pointing at this (about to be freed) slot.
+    if (slot->graph && slot->graph->busy_slot == slot)
+    {
+        if (slot->in_flight && slot->graph->event)
+        {
+            ggml_backend_event_synchronize(slot->graph->event);
+        }
+        slot->graph->busy_slot = NULL;
+    }
     free(slot->input_buffer);
     slot->input_buffer = NULL;
     free(slot->output_buffer);
@@ -30,7 +40,24 @@ void upscaler_async_slot_free(struct upscaler_async_slot *slot)
     slot->batch_count = 0;
     slot->batch_size = 1;
     slot->in_flight = false;
+    slot->output_ready = false;
     slot->graph = NULL;
+}
+
+// Block until the compute queued on this slot's graph completes. Backends
+// without events (e.g. CPU, where graph_compute is already synchronous and
+// event creation yields NULL) fall back to a full backend synchronize.
+static void upscaler_async_slot_synchronize(struct upscaler_async_slot *slot,
+                                            struct upscaler_context *ctx)
+{
+    if (slot->graph && slot->graph->event)
+    {
+        ggml_backend_event_synchronize(slot->graph->event);
+    }
+    else if (ctx && ctx->backend)
+    {
+        ggml_backend_synchronize(ctx->backend);
+    }
 }
 
 // Submit a tile for async processing on a slot using the appropriate pre-built graph
@@ -56,8 +83,24 @@ int upscaler_async_slot_submit(struct upscaler_async_slot *slot,
         return UPSCALER_SUCCESS;
     }
 
-    // Batch is full, upload and submit
+    // Batch is full, upload and submit. The host-side preparation above
+    // (tile extraction + NHWC->ggml conversion into batch_input_buffer) has
+    // already overlapped any compute previously queued by other slots.
     size_t batch_input_size = tile_input_size * slot->batch_size;
+
+    // Slots share cached graphs by tile size, so this graph may still have a
+    // tile queued from another slot. Its input tensor must not be overwritten
+    // until that compute finishes: wait for its event and download its output
+    // into that slot's buffer (it stays marked output_ready until stitched).
+    if (slot->graph->busy_slot && slot->graph->busy_slot->in_flight)
+    {
+        int wait_result = upscaler_async_slot_wait_and_download(slot->graph->busy_slot, ctx);
+        if (wait_result != UPSCALER_SUCCESS)
+        {
+            slot->batch_count = 0;
+            return wait_result;
+        }
+    }
 
     // Upload input
     double t0 = upscaler_profile_now_ms();
@@ -65,9 +108,13 @@ int upscaler_async_slot_submit(struct upscaler_async_slot *slot,
                             batch_input_size);
     upscaler_profile_accum(&g_profile_data.input_upload_ms, t0);
 
-    // Compute synchronously because slots may share a graph for the same tile size.
+    // Submit compute without blocking: the caller (stitch side) overlaps CPU
+    // extraction/stitching of other tiles with this queued compute, and
+    // upscaler_async_slot_wait_and_download() synchronizes on the graph event.
+    // Note compute_ms now measures submission only; the wait is accounted in
+    // upscaler_async_slot_wait_and_download().
     t0 = upscaler_profile_now_ms();
-    enum ggml_status status = ggml_backend_graph_compute(ctx->backend, slot->graph->graph);
+    enum ggml_status status = ggml_backend_graph_compute_async(ctx->backend, slot->graph->graph);
     if (status != GGML_STATUS_SUCCESS)
     {
         slot->batch_count = 0;
@@ -75,19 +122,24 @@ int upscaler_async_slot_submit(struct upscaler_async_slot *slot,
     }
     upscaler_profile_accum(&g_profile_data.compute_ms, t0);
 
-    size_t output_size = ggml_nbytes(slot->graph->output_tensor);
-    t0 = upscaler_profile_now_ms();
-    ggml_backend_tensor_get(slot->graph->output_tensor, slot->output_buffer, 0, output_size);
-    upscaler_profile_accum(&g_profile_data.output_download_ms, t0);
+    if (slot->graph->event)
+    {
+        ggml_backend_event_record(slot->graph->event, ctx->backend);
+    }
 
     slot->in_flight = true;
+    slot->output_ready = false;
+    slot->graph->busy_slot = slot;
     slot->batch_count = 0; // Reset for next batch
     if (upscaler_profile_enabled)
         g_profile_data.tile_count += slot->batch_size;
     return UPSCALER_SUCCESS;
 }
 
-// Mark the completed slot as reusable after its output has been copied
+// Wait for the slot's queued compute to finish and copy its output to
+// output_buffer. Idempotent: a no-op once downloaded (output stays valid
+// until the slot is reused). The slot remains occupied (output_ready) until
+// the caller stitches the tile and clears it.
 int upscaler_async_slot_wait_and_download(struct upscaler_async_slot *slot,
                                                  struct upscaler_context *ctx)
 {
@@ -96,7 +148,21 @@ int upscaler_async_slot_wait_and_download(struct upscaler_async_slot *slot,
         return UPSCALER_SUCCESS;
     }
 
+    double t0 = upscaler_profile_now_ms();
+    upscaler_async_slot_synchronize(slot, ctx);
+    upscaler_profile_accum(&g_profile_data.compute_ms, t0);
+
+    size_t output_size = ggml_nbytes(slot->graph->output_tensor);
+    t0 = upscaler_profile_now_ms();
+    ggml_backend_tensor_get(slot->graph->output_tensor, slot->output_buffer, 0, output_size);
+    upscaler_profile_accum(&g_profile_data.output_download_ms, t0);
+
     slot->in_flight = false;
+    slot->output_ready = true;
+    if (slot->graph->busy_slot == slot)
+    {
+        slot->graph->busy_slot = NULL;
+    }
     return UPSCALER_SUCCESS;
 }
 

@@ -24,6 +24,7 @@ void upscaler_tile_graph_init(struct upscaler_tile_graph *tg)
     tg->weight_buffer = NULL;
     tg->allocr = NULL;
     tg->event = NULL;
+    tg->busy_slot = NULL;
 }
 
 void upscaler_tile_graph_free(struct upscaler_tile_graph *tg)

@@ -389,6 +389,7 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         if (core_tile_x_start >= core_tile_x_end || core_tile_y_start >= core_tile_y_end)
         {
             free(nhwc_tile_output);
+            slot->output_ready = false; // Tile stitched (empty core): slot is free
             return UPSCALER_SUCCESS;
         }
 
@@ -415,6 +416,7 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         }
         upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
         free(nhwc_tile_output);
+        slot->output_ready = false; // Tile stitched: slot may be reused
 
         return UPSCALER_SUCCESS;
     };
@@ -532,7 +534,11 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
             }
 
             int slot_idx = submit_idx % pipeline_depth;
-            if (submit_idx < (int)total_tiles && !slots[slot_idx].in_flight)
+            // A slot is reusable only once its tile was stitched: a tile whose
+            // output was merely downloaded early (shared-graph reuse in submit)
+            // is output_ready and must not be overwritten yet.
+            if (submit_idx < (int)total_tiles && !slots[slot_idx].in_flight &&
+                !slots[slot_idx].output_ready)
             {
                 int src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h;
                 prepare_tile(submit_idx, tile_input, &src_x, &src_y, &src_w, &src_h, &dst_x, &dst_y,
@@ -560,7 +566,7 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
             {
                 int wait_slot_idx = complete_idx % pipeline_depth;
                 struct upscaler_async_slot *wait_slot = &slots[wait_slot_idx];
-                if (wait_slot->in_flight)
+                if (wait_slot->in_flight || wait_slot->output_ready)
                 {
                     int src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h;
                     prepare_tile(complete_idx, nullptr, &src_x, &src_y, &src_w, &src_h, &dst_x,
@@ -585,7 +591,7 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
             int wait_slot_idx = complete_idx % pipeline_depth;
             struct upscaler_async_slot *wait_slot = &slots[wait_slot_idx];
 
-            if (wait_slot->in_flight)
+            if (wait_slot->in_flight || wait_slot->output_ready)
             {
                 int src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h;
                 prepare_tile(complete_idx, nullptr, &src_x, &src_y, &src_w, &src_h, &dst_x, &dst_y,
@@ -638,7 +644,9 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         upscaler_set_error(static_cast<upscaler_error_code>(result), "%s", error_msg);
     }
 
-    // Cleanup
+    // Cleanup: finish any compute still queued (error/cancel paths) before
+    // freeing slot buffers, and clear graph busy_slot back-references.
+    upscaler_async_drain_all(slots, pipeline_depth, ctx);
     for (int i = 0; i < pipeline_depth; i++)
     {
         upscaler_async_slot_free(&slots[i]);
