@@ -59,6 +59,15 @@ GGUF (GPT-GGML Unified Format) is a binary format for storing models with metada
 - **Scale factors**: 2x, 4x, 8x
 - **Models**: `swinir_light_x2`, `swinir_classical_sr_x4`
 
+### RealPLKSR (`general.architecture = "realplksr"`)
+- **Use case**: Denoise/restoration (neosr partial large-kernel CNN, PLKBlock x28)
+- **Scale factors**: 1x (denoise); `upscaler.scale_factor = 1` is valid
+- **Models**: `1xDeNoise_realplksr_otf`, `1xDeJPG_realplksr_otf`
+- Convert with:
+  `python scripts/convert_model.py --input model.pth --output model.gguf --arch realplksr --scale 1`
+- Notes: the global input residual is added inside the graph for 1x models, and
+  the GroupNorm uses `norm_groups=4` with `eps=1e-5` (neosr defaults).
+
 ### Custom (`general.architecture = "custom"`)
 - **Use case**: User-trained models
 - **Requirements**: Must follow GGUF tensor naming conventions
