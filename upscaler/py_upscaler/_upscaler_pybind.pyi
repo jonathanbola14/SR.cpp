@@ -48,11 +48,12 @@ class ModelType(int):
     ICONVSR = 10
     SWIN2SR = 11
     DAT = 12
+    REALPLKSR = 13
     CUSTOM = 100
 
 ModelTypeLiteral = Literal[
     "UNKNOWN", "REALESRGAN", "ESRGAN", "WAIFU2X", "SWINIR", "SRVGG",
-    "HAT", "RCAN", "SRCNN", "BASICVSR", "ICONVSR", "SWIN2SR", "DAT", "CUSTOM"
+    "HAT", "RCAN", "SRCNN", "BASICVSR", "ICONVSR", "SWIN2SR", "DAT", "REALPLKSR", "CUSTOM"
 ]
 
 class ScaleMode(int):

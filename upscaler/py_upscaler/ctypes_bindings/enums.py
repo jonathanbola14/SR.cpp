@@ -71,6 +71,7 @@ class ModelType(IntEnum):
     ICONVSR = 10
     SWIN2SR = 11
     DAT = 12
+    REALPLKSR = 13
     CUSTOM = 100
 
     @staticmethod
@@ -98,6 +99,7 @@ ModelTypeLiteral = Literal[
     "ICONVSR",
     "SWIN2SR",
     "DAT",
+    "REALPLKSR",
     "CUSTOM",
 ]
 

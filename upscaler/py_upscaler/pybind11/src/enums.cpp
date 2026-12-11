@@ -21,6 +21,7 @@ void bind_enums(py::module_ &m) {
         .value("ICONVSR", ModelType::ICONVSR)
         .value("SWIN2SR", ModelType::SWIN2SR)
         .value("DAT", ModelType::DAT)
+        .value("REALPLKSR", ModelType::REALPLKSR)
         .value("CUSTOM", ModelType::CUSTOM)
         .export_values();
 
