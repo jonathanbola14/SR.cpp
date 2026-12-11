@@ -47,6 +47,7 @@ struct upscaler_context
     int cached_out_W;
     upscaler_scale_mode cached_mode;
     bool graph_cached;
+    ggml_backend_buffer_t graph_weight_buffer; // persistent weights for the cached graph
 
     // Cache of pre-built tile graphs (owned by tile_graph.cpp, freed in upscaler_free)
     void *tile_graph_cache;

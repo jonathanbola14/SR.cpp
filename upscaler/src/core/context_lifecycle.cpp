@@ -144,6 +144,8 @@ void upscaler_free(struct upscaler_context *ctx)
         ggml_gallocr_free(ctx->allocr);
     upscaler_free_tile_graph_cache(ctx);
     upscaler_free_tile_mem_cache(ctx);
+    if (ctx->graph_weight_buffer)
+        ggml_backend_buffer_free(ctx->graph_weight_buffer);
     if (ctx->backend)
         ggml_backend_free(ctx->backend);
     if (ctx->compute_ctx)

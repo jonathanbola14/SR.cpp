@@ -437,6 +437,42 @@ def test_item3_cancel_at_zero(ctx_auto):
     assert np.array_equal(ctx_auto.upscale_with_options(img), expected)
 
 
+REAL_SRVGG_GGUF = REPO_ROOT / "models" / "realesr-general-x4v3.gguf"
+
+
+def test_item3_real_model_repeated_direct_calls():
+    """Repeated direct calls on a real conv model must stay finite and
+    identical, including across a shape switch and back.
+
+    Regression test: the cached process_ex graph initially kept its weights
+    in gallocr-reusable buffers, so the first compute overwrote them with
+    intermediates and the second (cache-hit) call read garbage — on CPU it
+    aborted on a NaN assert inside ggml's f16 dot product. The synthetic
+    test model cannot catch this (it falls back to interpolation), hence
+    the guarded real-model check (skipped without the .gguf, gitignored).
+    """
+    if not REAL_SRVGG_GGUF.exists():
+        pytest.skip(f"Real SRVGG model not found: {REAL_SRVGG_GGUF}")
+    ctx = upscaler.UpscalerContext()
+    ctx.load_model(str(REAL_SRVGG_GGUF))
+    try:
+        img = rng_image(96, 96, seed=101)
+        outs = [ctx.upscale(img) for _ in range(3)]
+        for out in outs:
+            assert np.isfinite(out).all()
+        assert np.array_equal(outs[0], outs[1])
+        assert np.array_equal(outs[1], outs[2])
+
+        small = rng_image(64, 64, seed=102)
+        out_small = ctx.upscale(small)
+        assert np.isfinite(out_small).all()
+
+        back = ctx.upscale(img)
+        assert np.array_equal(back, outs[0])
+    finally:
+        del ctx
+
+
 def test_item3_cancel_at_half(ctx_auto):
     img = rng_image(64, 64, seed=16)
     expected = ctx_auto.upscale_with_options(img)

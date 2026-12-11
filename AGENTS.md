@@ -71,8 +71,11 @@ Test quirks:
   in its cleanup. Single-tile slots retain their NHWC tile in `slot->input_buffer` at submit time so stitch
   doesn't re-extract it; batched slots (`batch_size > 1`) still re-extract per tile at stitch.
 - **`upscaler_process_with_options()` without tiling delegates to `upscaler_process_ex()`** (graph cache by
-  shape/mode + persistent `scratch_input`/`scratch_output` on the ctx, freed in `upscaler_free()`). Don't
-  rebuild the graph there — it also must not free `compute_ctx` behind `process_ex`'s cache.
+  shape/mode + persistent `scratch_input`/`scratch_output` on the ctx, freed in `upscaler_free()`). The
+  cached graph's weights live in a persistent backend buffer (`graph_weight_buffer`, allocated via
+  `upscaler_alloc_weight_buffer()` before `ggml_gallocr_alloc_graph`, freed on rebuild/async/free) —
+  otherwise gallocr reuses the weight buffers for intermediates and cache-hit replays read garbage.
+  Don't rebuild the graph there — it also must not free `compute_ctx` behind `process_ex`'s cache.
 - **Auto-tiling estimates are cached** (`tiling.cpp`): `upscaler_estimate_tile_memory()` results are memoised
   on the ctx (`tile_mem_cache`, keyed by `(tw, th, scale, mode)`, 32-entry LRU, successes only) because each
   probe builds a graph and reserves backend buffers. The device-memory budget itself is queried fresh on

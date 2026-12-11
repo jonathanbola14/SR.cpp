@@ -115,6 +115,11 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
             ggml_free(ctx->compute_ctx);
             ctx->compute_ctx = NULL;
         }
+        if (ctx->graph_weight_buffer)
+        {
+            ggml_backend_buffer_free(ctx->graph_weight_buffer);
+            ctx->graph_weight_buffer = NULL;
+        }
         struct ggml_init_params params = {
             /*.mem_size   =*/upscaler_compute_context_size(ctx),
             /*.mem_buffer =*/NULL,
@@ -145,6 +150,17 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
         upscaler_profile_accum(&g_profile_data.build_ms, t0);
         if (upscaler_profile_enabled)
             g_profile_data.tile_count++;
+
+        // Allocate a persistent buffer for weights/constants so gallocr does
+        // not reuse their memory for intermediate activations. Without this,
+        // the first compute overwrites the weight buffers and every replay
+        // of the cached graph reads garbage (mirror of tile_graph.cpp).
+        if (!upscaler_alloc_weight_buffer(ctx, &ctx->graph_weight_buffer))
+        {
+            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                               "Failed to allocate weight buffer for cached graph");
+            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
 
         // Allocate graph
         t0 = upscaler_profile_now_ms();
@@ -441,6 +457,11 @@ int upscaler_process_async(struct upscaler_context *ctx, const float *input, int
     if (ctx->compute_ctx)
     {
         ggml_free(ctx->compute_ctx);
+    }
+    if (ctx->graph_weight_buffer)
+    {
+        ggml_backend_buffer_free(ctx->graph_weight_buffer);
+        ctx->graph_weight_buffer = NULL;
     }
     struct ggml_init_params params = {
         /*.mem_size   =*/upscaler_compute_context_size(ctx),
