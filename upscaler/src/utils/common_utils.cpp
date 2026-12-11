@@ -45,6 +45,8 @@ const char *upscaler_model_type_name(upscaler_model_type type)
             return "Swin2SR";
         case UPSCALER_MODEL_DAT:
             return "DAT";
+        case UPSCALER_MODEL_REALPLKSR:
+            return "RealPLKSR";
         case UPSCALER_MODEL_CUSTOM:
             return "Custom";
         default:
@@ -195,6 +197,9 @@ void upscaler_print_info(struct upscaler_context *ctx)
             break;
         case UPSCALER_MODEL_DAT:
             printf("DAT");
+            break;
+        case UPSCALER_MODEL_REALPLKSR:
+            printf("RealPLKSR");
             break;
         case UPSCALER_MODEL_CUSTOM:
             printf("Custom");

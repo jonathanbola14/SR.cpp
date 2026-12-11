@@ -69,6 +69,10 @@ struct ggml_cgraph *build_dat_graph_runtime(
     struct upscaler_context *uctx, struct ggml_context *ctx,
     struct ggml_tensor *input, int out_H, int out_W);
 
+struct ggml_cgraph *build_realplksr_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W);
+
 struct ggml_cgraph *build_custom_graph_runtime(
     struct upscaler_context *uctx, struct ggml_context *ctx,
     struct ggml_tensor *input, int out_H, int out_W);

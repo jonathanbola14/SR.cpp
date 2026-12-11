@@ -37,6 +37,8 @@ upscaler_model_type upscaler_detect_model_type(struct gguf_context *gguf_ctx)
                 return UPSCALER_MODEL_SWIN2SR;
             if (strcmp(arch, "dat") == 0)
                 return UPSCALER_MODEL_DAT;
+            if (strcmp(arch, "realplksr") == 0)
+                return UPSCALER_MODEL_REALPLKSR;
         }
     }
 

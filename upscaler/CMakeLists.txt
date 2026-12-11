@@ -72,6 +72,7 @@ set(GRAPH_ARCHS
     src/processing/graph_archs/graph_basicvsr.cpp
     src/processing/graph_archs/graph_swin2sr.cpp
     src/processing/graph_archs/graph_dat.cpp
+    src/processing/graph_archs/graph_realplksr.cpp
     src/processing/graph_archs/graph_custom.cpp
 )
 

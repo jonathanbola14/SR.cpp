@@ -27,6 +27,7 @@ extern "C"
         UPSCALER_MODEL_ICONVSR = 10, // IconVSR (video SR)
         UPSCALER_MODEL_SWIN2SR = 11, // Swin Transformer v2 for SR
         UPSCALER_MODEL_DAT = 12,     // Dual Attention Transformer
+        UPSCALER_MODEL_REALPLKSR = 13, // RealPLKSR (neosr, partial large kernel CNN)
         UPSCALER_MODEL_CUSTOM = 100,
     } upscaler_model_type;
 

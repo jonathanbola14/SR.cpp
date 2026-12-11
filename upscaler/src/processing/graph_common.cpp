@@ -363,6 +363,7 @@ bool upscaler_build_model_graph(struct upscaler_context *uctx)
         case UPSCALER_MODEL_ICONVSR:
         case UPSCALER_MODEL_SWIN2SR:
         case UPSCALER_MODEL_DAT:
+        case UPSCALER_MODEL_REALPLKSR:
         case UPSCALER_MODEL_CUSTOM:
             return true;
         default:
@@ -425,6 +426,9 @@ struct ggml_cgraph *upscaler_build_model_graph_runtime(struct upscaler_context *
             break;
         case UPSCALER_MODEL_DAT:
             graph = build_dat_graph_runtime(uctx, compute_ctx, input_tensor, out_H, out_W);
+            break;
+        case UPSCALER_MODEL_REALPLKSR:
+            graph = build_realplksr_graph_runtime(uctx, compute_ctx, input_tensor, out_H, out_W);
             break;
         case UPSCALER_MODEL_CUSTOM:
             graph = build_custom_graph_runtime(uctx, compute_ctx, input_tensor, out_H, out_W);
