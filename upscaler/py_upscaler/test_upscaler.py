@@ -8,6 +8,7 @@ import sys
 import os
 import numpy as np
 from pathlib import Path
+from typing import Optional
 import pytest
 
 # Add project root to path for imports
@@ -43,6 +44,20 @@ def lib_path():
     path = build_dir / "upscaler" / "libupscaler.so"
     if not path.exists():
         pytest.skip(f"Library not found: {path}. Build the project first")
+    return str(path)
+
+
+@pytest.fixture(scope="session")
+def realplksr_model_path():
+    """Fixture providing path to the 1x RealPLKSR denoise model (optional)."""
+    build_dir = Path(__file__).parent.parent.parent / "build"
+    path = build_dir / "1xDeNoise_realplksr_otf.gguf"
+    if not path.exists():
+        pytest.skip(
+            f"Model not found: {path}. Convert it with: "
+            "python scripts/convert_model.py --input models/1xDeNoise_realplksr_otf.pth "
+            "--output build/1xDeNoise_realplksr_otf.gguf --arch realplksr --scale 1"
+        )
     return str(path)
 
 
@@ -107,6 +122,7 @@ def test_string_helpers():
     print("\n=== Testing string helpers ===")
     try:
         print(f"  ModelType.REALESRGAN: {upscaler.model_type_name(upscaler.ModelType.REALESRGAN)}")
+        print(f"  ModelType.REALPLKSR: {upscaler.model_type_name(upscaler.ModelType.REALPLKSR)}")
         print(f"  BackendType.VULKAN: {upscaler.backend_type_name(upscaler.BackendType.VULKAN)}")
         print(f"  ScaleMode.BICUBIC: {upscaler.scale_mode_name(upscaler.ScaleMode.BICUBIC)}")
         print(f"  DataType.FLOAT32: {upscaler.dtype_name(upscaler.DataType.FLOAT32)}")
@@ -115,6 +131,27 @@ def test_string_helpers():
         print(f"  String helpers failed: {e}")
 
     print("String helpers: PASSED")
+
+
+def test_realplksr_1x(realplksr_model_path: str, lib_path: Optional[str] = None):
+    """Test 1x RealPLKSR denoise model (output keeps the input resolution)."""
+    print("\n=== Testing RealPLKSR 1x ===")
+
+    with upscaler.Context(lib_path) as ctx:
+        ctx.load_model(realplksr_model_path, backend=upscaler.BackendType.CPU)
+        print(f"  Model type: {ctx.model_type_name}")
+        print(f"  Scale factor: {ctx.scale_factor}x")
+        assert ctx.model_type == upscaler.ModelType.REALPLKSR
+        assert ctx.model_type_name == "REALPLKSR"
+        assert ctx.scale_factor == 1
+
+        img = create_test_image(64, 64, 3)
+        out = ctx.upscale(img)
+        print(f"  Output shape: {out.shape}")
+        assert out.shape == (64, 64, 3), f"Expected (64, 64, 3), got {out.shape}"
+        assert np.isfinite(out).all(), "Output contains non-finite values"
+
+    print("RealPLKSR 1x: PASSED")
 
 
 def test_ctypes_backend(model_path: str, lib_path: str = None):
