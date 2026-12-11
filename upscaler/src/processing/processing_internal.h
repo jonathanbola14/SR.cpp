@@ -59,6 +59,16 @@ int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_
                                 int N, int src_h, int src_w, int C, int scale,
                                 upscaler_scale_mode mode, int batch_size);
 
+// Return a cached pre-built tile graph for the given shape, building (and caching)
+// it on a miss. Keyed by (N, src_w, src_h, C, scale, mode, effective batch).
+// The cache lives on the context and is bounded (see tile_graph.cpp); the
+// returned graph is owned by the cache and must not be freed by the caller.
+// On failure returns NULL and stores the error code in *out_result.
+struct upscaler_tile_graph *
+upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, int src_h, int src_w,
+                                         int C, int scale, upscaler_scale_mode mode, int batch_size,
+                                         int *out_result);
+
 // ---- async_pipeline.cpp ----
 // Per-slot resources for async pipeline (lightweight, borrows graphs)
 struct upscaler_async_slot

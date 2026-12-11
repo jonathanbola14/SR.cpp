@@ -140,6 +140,7 @@ void upscaler_free(struct upscaler_context *ctx)
     }
     if (ctx->allocr)
         ggml_gallocr_free(ctx->allocr);
+    upscaler_free_tile_graph_cache(ctx);
     if (ctx->backend)
         ggml_backend_free(ctx->backend);
     if (ctx->compute_ctx)

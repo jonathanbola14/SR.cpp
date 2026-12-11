@@ -1,6 +1,8 @@
 // Pre-built compute graphs for tile processing
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "processing_internal.h"
 
@@ -133,4 +135,128 @@ int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_
     }
 
     return UPSCALER_SUCCESS;
+}
+
+// ============================================================================
+// Tile graph cache
+//
+// Building a tile graph uploads a full copy of the model weights to the
+// backend (upscaler_tile_graph_prepare), so rebuilding every unique tile size
+// on every upscaler_process_tiled() call dominates batch/video workloads.
+// Graphs are cached on the context, keyed by everything that changes the
+// graph shape, and reused across calls.
+//
+// The cache is bounded to UPSCALER_TILE_GRAPH_CACHE_MAX entries — the same
+// number of graphs a single tiled call can build today (up to 4 unique tile
+// sizes) — so peak backend memory does not grow versus the uncached path.
+// Eviction is LRU; entries touched by the current call are refreshed, and a
+// call touches at most the cache capacity, so eviction during a call never
+// frees a graph that call is about to use. Graphs stored here hold heap
+// pointers, so vector reallocation cannot invalidate borrowed pointers.
+// ============================================================================
+static constexpr size_t UPSCALER_TILE_GRAPH_CACHE_MAX = 4;
+
+struct upscaler_tile_graph_cache_entry
+{
+    int N;
+    int src_w;
+    int src_h;
+    int C;
+    int scale;
+    int graph_batch; // effective batch baked into the graph (batch_size > 1 ? batch_size : N)
+    upscaler_scale_mode mode;
+    uint64_t last_use;
+    struct upscaler_tile_graph *graph; // owned by the cache
+};
+
+struct upscaler_tile_graph_cache
+{
+    std::vector<upscaler_tile_graph_cache_entry> entries;
+    uint64_t tick = 0;
+};
+
+struct upscaler_tile_graph *
+upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, int src_h, int src_w,
+                                         int C, int scale, upscaler_scale_mode mode, int batch_size,
+                                         int *out_result)
+{
+    *out_result = UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+
+    auto *cache = static_cast<upscaler_tile_graph_cache *>(ctx->tile_graph_cache);
+    if (!cache)
+    {
+        cache = new upscaler_tile_graph_cache();
+        ctx->tile_graph_cache = cache;
+    }
+
+    const int graph_batch = (batch_size > 1) ? batch_size : N;
+    for (auto &entry : cache->entries)
+    {
+        if (entry.N == N && entry.src_w == src_w && entry.src_h == src_h && entry.C == C &&
+            entry.scale == scale && entry.graph_batch == graph_batch && entry.mode == mode)
+        {
+            entry.last_use = ++cache->tick;
+            *out_result = UPSCALER_SUCCESS;
+            return entry.graph;
+        }
+    }
+
+    // Cache miss: build a new graph (includes the weight upload).
+    struct upscaler_tile_graph *tg = new upscaler_tile_graph();
+    upscaler_tile_graph_init(tg);
+    int result = upscaler_tile_graph_prepare(tg, ctx, N, src_h, src_w, C, scale, mode, batch_size);
+    if (result != UPSCALER_SUCCESS)
+    {
+        upscaler_tile_graph_free(tg);
+        delete tg;
+        *out_result = result;
+        return NULL;
+    }
+
+    // Evict the least recently used entry to keep the cache bounded.
+    if (cache->entries.size() >= UPSCALER_TILE_GRAPH_CACHE_MAX)
+    {
+        size_t lru_idx = 0;
+        for (size_t i = 1; i < cache->entries.size(); i++)
+        {
+            if (cache->entries[i].last_use < cache->entries[lru_idx].last_use)
+            {
+                lru_idx = i;
+            }
+        }
+        upscaler_tile_graph_free(cache->entries[lru_idx].graph);
+        delete cache->entries[lru_idx].graph;
+        cache->entries.erase(cache->entries.begin() + lru_idx);
+    }
+
+    cache->entries.push_back({N, src_w, src_h, C, scale, graph_batch, mode, ++cache->tick, tg});
+    *out_result = UPSCALER_SUCCESS;
+    return tg;
+}
+
+void upscaler_free_tile_graph_cache(struct upscaler_context *ctx)
+{
+    if (!ctx || !ctx->tile_graph_cache)
+    {
+        return;
+    }
+
+    // Weight uploads may use async GPU-to-GPU copies; make sure the backend is
+    // idle before releasing the buffers that host the cached graphs.
+    if (ctx->backend)
+    {
+        ggml_backend_synchronize(ctx->backend);
+    }
+
+    auto *cache = static_cast<upscaler_tile_graph_cache *>(ctx->tile_graph_cache);
+    ctx->tile_graph_cache = NULL;
+    for (auto &entry : cache->entries)
+    {
+        if (entry.graph)
+        {
+            upscaler_tile_graph_free(entry.graph);
+            delete entry.graph;
+        }
+    }
+    delete cache;
 }

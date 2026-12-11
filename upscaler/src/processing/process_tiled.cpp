@@ -147,34 +147,22 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         }
     }
 
-    // Build graphs for each unique tile size
-    struct upscaler_tile_graph *tile_graphs =
-        (struct upscaler_tile_graph *)calloc(num_unique_sizes, sizeof(struct upscaler_tile_graph));
-    if (!tile_graphs)
-    {
-        free(converted_input);
-        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                           "Failed to allocate tile graphs");
-        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-    }
-
+    // Get a (possibly cached) graph for each unique tile size. Cached graphs are
+    // owned by the context's tile graph cache (tile_graph.cpp) and must not be
+    // freed here; they are released by upscaler_free_tile_graph_cache().
+    struct upscaler_tile_graph *tile_graphs[4];
+    int graph_batch_size =
+        (options->tiling && options->tiling->batch_size > 1) ? options->tiling->batch_size : 1;
     for (int i = 0; i < num_unique_sizes; i++)
     {
-        upscaler_tile_graph_init(&tile_graphs[i]);
-        int batch_size =
-            (options->tiling && options->tiling->batch_size > 1) ? options->tiling->batch_size : 1;
-        int result = upscaler_tile_graph_prepare(&tile_graphs[i], ctx, N, unique_sizes[i].h,
-                                                 unique_sizes[i].w, C, scale, options->scale_mode,
-                                                 batch_size);
-        if (result != UPSCALER_SUCCESS)
+        int result = UPSCALER_SUCCESS;
+        tile_graphs[i] = upscaler_tile_graph_cache_get_or_prepare(
+            ctx, N, unique_sizes[i].h, unique_sizes[i].w, C, scale, options->scale_mode,
+            graph_batch_size, &result);
+        if (!tile_graphs[i] || result != UPSCALER_SUCCESS)
         {
-            for (int j = 0; j <= i; j++)
-            {
-                upscaler_tile_graph_free(&tile_graphs[j]);
-            }
-            free(tile_graphs);
             free(converted_input);
-            return result;
+            return result != UPSCALER_SUCCESS ? result : UPSCALER_ERROR_GRAPH_BUILD_FAILED;
         }
     }
 
@@ -183,9 +171,6 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         (struct upscaler_async_slot *)calloc(pipeline_depth, sizeof(struct upscaler_async_slot));
     if (!slots)
     {
-        for (int i = 0; i < num_unique_sizes; i++)
-            upscaler_tile_graph_free(&tile_graphs[i]);
-        free(tile_graphs);
         free(converted_input);
         upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
                            "Failed to allocate async slots");
@@ -210,9 +195,6 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         for (int i = 0; i < pipeline_depth; i++)
             upscaler_async_slot_free(&slots[i]);
         free(slots);
-        for (int i = 0; i < num_unique_sizes; i++)
-            upscaler_tile_graph_free(&tile_graphs[i]);
-        free(tile_graphs);
         free(converted_input);
         free(tile_input);
         free(converted_tile_output);
@@ -226,7 +208,7 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     {
         for (int i = 0; i < num_unique_sizes; i++)
         {
-            if (tile_graphs[i].src_w == src_w && tile_graphs[i].src_h == src_h)
+            if (tile_graphs[i]->src_w == src_w && tile_graphs[i]->src_h == src_h)
             {
                 return i;
             }
@@ -455,7 +437,7 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
                 break;
             }
 
-            slots[0].graph = &tile_graphs[graph_idx];
+            slots[0].graph = tile_graphs[graph_idx];
             slot_tile_indices[0].clear();
             int last_tile = -1;
             while (next_tile < (int)total_tiles && (int)batch_tiles.size() < batch_size)
@@ -562,7 +544,7 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
                     result = UPSCALER_ERROR_GRAPH_BUILD_FAILED;
                     break;
                 }
-                slots[slot_idx].graph = &tile_graphs[graph_idx];
+                slots[slot_idx].graph = tile_graphs[graph_idx];
 
                 result = upscaler_async_slot_submit(&slots[slot_idx], ctx, tile_input, N, src_h,
                                                     src_w, C);
@@ -662,11 +644,7 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         upscaler_async_slot_free(&slots[i]);
     }
     free(slots);
-    for (int i = 0; i < num_unique_sizes; i++)
-    {
-        upscaler_tile_graph_free(&tile_graphs[i]);
-    }
-    free(tile_graphs);
+    // Tile graphs are owned by the context cache; do not free them here.
     free(converted_input);
     free(tile_input);
     free(converted_tile_output);
