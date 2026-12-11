@@ -48,7 +48,7 @@ struct ggml_cgraph *build_realplksr_graph_runtime(struct upscaler_context *uctx,
         fprintf(stderr, "Missing realplksr weights: feats.0\n");
         return NULL;
     }
-    struct ggml_tensor *x = ggml_conv_2d(ctx, w, input, 1, 1, 1, 1, 1, 1);
+    struct ggml_tensor *x = apply_conv2d_direct(uctx, ctx, input, w, 1);
     x = ggml_add(ctx, x, b);
 
     // Count PLK blocks present in the model (supports realplksr_s/l variants)
@@ -83,7 +83,7 @@ struct ggml_cgraph *build_realplksr_graph_runtime(struct upscaler_context *uctx,
             fprintf(stderr, "Missing realplksr weights: feats.%d.channel_mixer\n", i);
             return NULL;
         }
-        x = ggml_conv_2d(ctx, w, x, 1, 1, 1, 1, 1, 1);
+        x = apply_conv2d_direct(uctx, ctx, x, w, 1);
         x = ggml_add(ctx, x, b);
         x = realplksr_mish(ctx, x);
 
@@ -96,7 +96,7 @@ struct ggml_cgraph *build_realplksr_graph_runtime(struct upscaler_context *uctx,
             fprintf(stderr, "Missing realplksr weights: feats.%d.channel_mixer\n", i);
             return NULL;
         }
-        x = ggml_conv_2d(ctx, w, x, 1, 1, 1, 1, 1, 1);
+        x = apply_conv2d_direct(uctx, ctx, x, w, 1);
         x = ggml_add(ctx, x, b);
 
         // Partial large-kernel conv: only the first pdim channels are filtered,
@@ -137,7 +137,7 @@ struct ggml_cgraph *build_realplksr_graph_runtime(struct upscaler_context *uctx,
             fprintf(stderr, "Missing realplksr weights: feats.%d.attn\n", i);
             return NULL;
         }
-        struct ggml_tensor *gate = ggml_conv_2d(ctx, aw, x, 1, 1, 1, 1, 1, 1);
+        struct ggml_tensor *gate = apply_conv2d_direct(uctx, ctx, x, aw, 1);
         gate = ggml_add(ctx, gate, ab);
         gate = ggml_sigmoid(ctx, gate);
         x = ggml_mul(ctx, x, gate);
@@ -152,7 +152,7 @@ struct ggml_cgraph *build_realplksr_graph_runtime(struct upscaler_context *uctx,
             fprintf(stderr, "Missing realplksr weights: feats.%d.refine\n", i);
             return NULL;
         }
-        x = ggml_conv_2d(ctx, rw, x, 1, 1, 0, 0, 1, 1);
+        x = apply_conv2d_direct(uctx, ctx, x, rw, 0);
         x = ggml_add(ctx, x, rb);
 
         // Group norm + affine. neosr's realplksr defaults to norm_groups=4;
@@ -185,7 +185,7 @@ struct ggml_cgraph *build_realplksr_graph_runtime(struct upscaler_context *uctx,
         fprintf(stderr, "Missing realplksr weights: feats.%d\n", tail);
         return NULL;
     }
-    x = ggml_conv_2d(ctx, w, x, 1, 1, 1, 1, 1, 1);
+    x = apply_conv2d_direct(uctx, ctx, x, w, 1);
     x = ggml_add(ctx, x, b);
 
     // Global residual for the 1x (denoise) case

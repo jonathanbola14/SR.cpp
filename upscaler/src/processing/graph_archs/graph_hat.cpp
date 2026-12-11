@@ -11,7 +11,7 @@ struct ggml_cgraph *build_hat_graph_runtime(struct upscaler_context *uctx, struc
     struct ggml_tensor *w = create_weight_tensor(uctx, ctx, "conv_first.weight");
     struct ggml_tensor *b = create_bias_tensor(uctx, ctx, "conv_first.bias");
     if (!w || !b) return NULL;
-    x = ggml_conv_2d(ctx, w, x, 1, 1, 1, 1, 1, 1);
+    x = apply_conv2d_direct(uctx, ctx, x, w, 1);
     x = ggml_add(ctx, x, b);
 
     struct ggml_tensor *shallow_feat = x;
@@ -32,7 +32,7 @@ struct ggml_cgraph *build_hat_graph_runtime(struct upscaler_context *uctx, struc
             struct ggml_tensor *w1 = create_weight_tensor(uctx, ctx, w1_name);
             struct ggml_tensor *b1 = create_bias_tensor(uctx, ctx, b1_name);
             if (w1 && b1) {
-                struct ggml_tensor *res = ggml_conv_2d(ctx, w1, x, 1, 1, 1, 1, 1, 1);
+                struct ggml_tensor *res = apply_conv2d_direct(uctx, ctx, x, w1, 1);
                 res = ggml_add(ctx, res, b1);
                 res = ggml_relu(ctx, res);
 
@@ -43,7 +43,7 @@ struct ggml_cgraph *build_hat_graph_runtime(struct upscaler_context *uctx, struc
                 struct ggml_tensor *w2 = create_weight_tensor(uctx, ctx, w2_name);
                 struct ggml_tensor *b2 = create_bias_tensor(uctx, ctx, b2_name);
                 if (w2 && b2) {
-                    res = ggml_conv_2d(ctx, w2, res, 1, 1, 1, 1, 1, 1);
+                    res = apply_conv2d_direct(uctx, ctx, res, w2, 1);
                     res = ggml_add(ctx, res, b2);
 
                     // Channel attention (simplified - uses conv for attention)
@@ -55,7 +55,7 @@ struct ggml_cgraph *build_hat_graph_runtime(struct upscaler_context *uctx, struc
                     if (ca_w && ca_b) {
                         // Global average pooling + conv for channel attention
                         struct ggml_tensor *gap = ggml_pool_2d(ctx, res, GGML_OP_POOL_AVG, res->ne[0], res->ne[1], 1, 1, 0, 0);
-                        struct ggml_tensor *ca = ggml_conv_2d(ctx, ca_w, gap, 1, 1, 0, 0, 1, 1);
+                        struct ggml_tensor *ca = apply_conv2d_direct(uctx, ctx, gap, ca_w, 0);
                         ca = ggml_add(ctx, ca, ca_b);
                         ca = ggml_sigmoid(ctx, ca);
                         res = ggml_mul(ctx, res, ca);
@@ -71,7 +71,7 @@ struct ggml_cgraph *build_hat_graph_runtime(struct upscaler_context *uctx, struc
     struct ggml_tensor *conv_after_w = create_weight_tensor(uctx, ctx, "conv_after_body.weight");
     struct ggml_tensor *conv_after_b = create_bias_tensor(uctx, ctx, "conv_after_body.bias");
     if (conv_after_w && conv_after_b) {
-        x = ggml_conv_2d(ctx, conv_after_w, x, 1, 1, 1, 1, 1, 1);
+        x = apply_conv2d_direct(uctx, ctx, x, conv_after_w, 1);
         x = ggml_add(ctx, x, conv_after_b);
     }
     x = ggml_add(ctx, x, shallow_feat);
@@ -85,7 +85,7 @@ struct ggml_cgraph *build_hat_graph_runtime(struct upscaler_context *uctx, struc
             struct ggml_tensor *uw = create_weight_tensor(uctx, ctx, up_w_name);
             struct ggml_tensor *ub = create_bias_tensor(uctx, ctx, up_b_name);
             if (uw && ub) {
-                x = ggml_conv_2d(ctx, uw, x, 1, 1, 1, 1, 1, 1);
+                x = apply_conv2d_direct(uctx, ctx, x, uw, 1);
                 x = ggml_add(ctx, x, ub);
                 // Pixel shuffle is implicit in weight layout
             }
@@ -96,7 +96,7 @@ struct ggml_cgraph *build_hat_graph_runtime(struct upscaler_context *uctx, struc
     struct ggml_tensor *last_w = create_weight_tensor(uctx, ctx, "conv_last.weight");
     struct ggml_tensor *last_b = create_bias_tensor(uctx, ctx, "conv_last.bias");
     if (last_w && last_b) {
-        x = ggml_conv_2d(ctx, last_w, x, 1, 1, 1, 1, 1, 1);
+        x = apply_conv2d_direct(uctx, ctx, x, last_w, 1);
         x = ggml_add(ctx, x, last_b);
     }
 

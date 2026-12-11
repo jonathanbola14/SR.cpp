@@ -134,7 +134,11 @@ static ggml_tensor *dat_conv(upscaler_context *uctx, ggml_context *ctx, ggml_ten
         return nullptr;
     }
 
-    ggml_tensor *result = ggml_conv_2d(ctx, weight, image, 1, 1, pad_width, pad_height, 1, 1);
+    // Symmetric pads go through the direct CPU kernel when eligible;
+    // an asymmetric pad keeps the exact ggml_conv_2d call.
+    ggml_tensor *result = pad_width == pad_height
+                              ? apply_conv2d_direct(uctx, ctx, image, weight, pad_width)
+                              : ggml_conv_2d(ctx, weight, image, 1, 1, pad_width, pad_height, 1, 1);
     return ggml_add(ctx, result, bias);
 }
 
@@ -948,7 +952,7 @@ struct ggml_cgraph *build_dat_graph_runtime(struct upscaler_context *uctx, struc
             std::fprintf(stderr, "DAT graph: missing upsample stage %d weights\n", stage);
             return nullptr;
         }
-        x = ggml_add(ctx, ggml_conv_2d(ctx, weight, x, 1, 1, 1, 1, 1, 1), bias);
+        x = ggml_add(ctx, apply_conv2d_direct(uctx, ctx, x, weight, 1), bias);
         x = dat_pixel_shuffle_2x(ctx, x, width * (1 << stage), height * (1 << stage),
                                  feature_channels, batch);
     }

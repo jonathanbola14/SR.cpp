@@ -23,7 +23,7 @@ struct ggml_cgraph *build_realesrgan_graph_runtime(struct upscaler_context *uctx
         fprintf(stderr, "Missing body.0 weights\n");
         return NULL;
     }
-    x = ggml_conv_2d(ctx, w, x, 1, 1, 1, 1, 1, 1);
+    x = apply_conv2d_direct(uctx, ctx, x, w, 1);
     x = ggml_add(ctx, x, b);
     x = ggml_leaky_relu(ctx, x, 0.2f, false);
 
@@ -49,8 +49,8 @@ struct ggml_cgraph *build_realesrgan_graph_runtime(struct upscaler_context *uctx
             struct ggml_tensor *lb = create_bias_tensor(uctx, ctx, b_name);
             
             if (lw) {
-                struct ggml_tensor *conv = ggml_conv_2d(ctx, lw, trunk, 1, 1, 1, 1, 1, 1);
-                
+                struct ggml_tensor *conv = apply_conv2d_direct(uctx, ctx, trunk, lw, 1);
+
                 if (lb) {
                     conv = ggml_add(ctx, conv, lb);
                 }
@@ -75,7 +75,7 @@ struct ggml_cgraph *build_realesrgan_graph_runtime(struct upscaler_context *uctx
         struct ggml_tensor *tw = create_weight_tensor(uctx, ctx, "body.65.weight");
         struct ggml_tensor *tb = create_bias_tensor(uctx, ctx, "body.65.bias");
         if (tw && tb) {
-            x = ggml_conv_2d(ctx, tw, x, 1, 1, 1, 1, 1, 1);
+            x = apply_conv2d_direct(uctx, ctx, x, tw, 1);
             x = ggml_add(ctx, x, tb);
         }
     }
@@ -85,7 +85,7 @@ struct ggml_cgraph *build_realesrgan_graph_runtime(struct upscaler_context *uctx
         struct ggml_tensor *uw = create_weight_tensor(uctx, ctx, "body.66.weight");
         struct ggml_tensor *ub = create_bias_tensor(uctx, ctx, "body.66.bias");
         if (uw && ub) {
-            x = ggml_conv_2d(ctx, uw, x, 1, 1, 1, 1, 1, 1);
+            x = apply_conv2d_direct(uctx, ctx, x, uw, 1);
             x = ggml_add(ctx, x, ub);
         }
     }

@@ -161,8 +161,9 @@ struct ggml_tensor *apply_prelu(struct upscaler_context *uctx, struct ggml_conte
     return ggml_add(ctx, positive, ggml_mul(ctx, negative, weight));
 }
 
-// Direct 3x3 convolution kernel (CPU, F32, contiguous, stride/pad/dilation
-// 1/1/1): out[W,H,OC,N] = conv2d(input[W,H,IC,N], weight[KW,KH,IC,OC]).
+// Direct 1x1/3x3 convolution kernel (CPU, F32, contiguous, stride 1,
+// dilation 1, pad = K/2): out[W,H,OC,N] = conv2d(input[W,H,IC,N],
+// weight[KW,KH,IC,OC]).
 // The ggml CPU conv path im2cols + GEMMs through vec_dot without register
 // blocking; here a 4-channel x 16-wide output tile is accumulated in
 // AVX2/FMA registers, reusing each loaded input vector across the
@@ -189,6 +190,9 @@ struct Conv2dDirectShape
     int64_t w_kh;
     int64_t out_c;
     int64_t out_n;
+    int64_t KW;
+    int64_t KH;
+    int64_t PAD;
 };
 
 static inline float conv2d_direct_pixel(const Conv2dDirectShape &s, int64_t n, int64_t y, int64_t x,
@@ -201,18 +205,18 @@ static inline float conv2d_direct_pixel(const Conv2dDirectShape &s, int64_t n, i
     {
         const float *in_plane = in_n + ic * s.in_c;
         const float *w_ic = w_oc + ic * s.w_ic;
-        for (int64_t ky = 0; ky < 3; ky++)
+        for (int64_t ky = 0; ky < s.KH; ky++)
         {
-            const int64_t iy = y + ky - 1;
+            const int64_t iy = y + ky - s.PAD;
             if (iy < 0 || iy >= s.H)
             {
                 continue;
             }
             const float *in_row = in_plane + iy * s.in_h;
             const float *w_row = w_ic + ky * s.w_kh;
-            for (int64_t kx = 0; kx < 3; kx++)
+            for (int64_t kx = 0; kx < s.KW; kx++)
             {
-                const int64_t ix = x + kx - 1;
+                const int64_t ix = x + kx - s.PAD;
                 if (ix < 0 || ix >= s.W)
                 {
                     continue;
@@ -257,13 +261,14 @@ static bool conv2d_direct_has_avx2_fma()
 }
 
 #if UPSCALER_CONV_HAS_AVX2_RUNTIME
-// One 16-wide interior tile (tx in [1, W-17]) for OCB output channels.
-// Separate function (not a lambda) so the target attribute applies.
-template <int OCB>
+// One 16-wide interior tile (tx in [P, W-P-16], P=K/2) for OCB output
+// channels. Separate function (not a lambda) so the target attribute applies.
+template <int OCB, int K>
 UPSCALER_CONV_AVX2_TARGET static void conv2d_direct_tile_avx2(const Conv2dDirectShape &s,
                                                               int64_t oc_begin, int64_t n,
                                                               int64_t y, int64_t tx)
 {
+    constexpr int64_t P = K / 2;
     const float *in_n = s.input + n * s.in_n;
     __m256 acc[OCB][2];
     for (int oc = 0; oc < OCB; oc++)
@@ -275,15 +280,15 @@ UPSCALER_CONV_AVX2_TARGET static void conv2d_direct_tile_avx2(const Conv2dDirect
     {
         const float *in_plane = in_n + ic * s.in_c;
         const float *w_ic = s.weight + ic * s.w_ic;
-        for (int64_t ky = 0; ky < 3; ky++)
+        for (int64_t ky = 0; ky < K; ky++)
         {
-            const int64_t iy = y + ky - 1;
+            const int64_t iy = y + ky - P;
             if (iy < 0 || iy >= s.H)
             {
                 continue;
             }
-            const float *in_row = in_plane + iy * s.in_h + (tx - 1);
-            for (int64_t kx = 0; kx < 3; kx++)
+            const float *in_row = in_plane + iy * s.in_h + (tx - P);
+            for (int64_t kx = 0; kx < K; kx++)
             {
                 const __m256 v0 = _mm256_loadu_ps(in_row + kx);
                 const __m256 v1 = _mm256_loadu_ps(in_row + kx + 8);
@@ -306,31 +311,32 @@ UPSCALER_CONV_AVX2_TARGET static void conv2d_direct_tile_avx2(const Conv2dDirect
     }
 }
 
-template <int OCB>
+template <int OCB, int K>
 UPSCALER_CONV_AVX2_TARGET static void
 conv2d_direct_oc_block_avx2(const Conv2dDirectShape &s, int64_t oc_begin, int64_t row_begin,
                             int64_t row_end)
 {
+    constexpr int64_t P = K / 2;
     for (int64_t row = row_begin; row < row_end; row++)
     {
         const int64_t n = row / s.H;
         const int64_t y = row % s.H;
 
-        // Interior full 16-wide tiles: columns [1, W-1) only, so the
+        // Interior full 16-wide tiles: columns [P, W-P) only, so the
         // shifted input loads never leave the row.
-        int64_t x = 1;
-        for (; x + 16 <= s.W - 1; x += 16)
+        int64_t x = P;
+        for (; x + 16 <= s.W - P; x += 16)
         {
-            conv2d_direct_tile_avx2<OCB>(s, oc_begin, n, y, x);
+            conv2d_direct_tile_avx2<OCB, K>(s, oc_begin, n, y, x);
         }
         // One final overlapping tile anchored at the right edge, so
-        // small widths (e.g. W=32 tiles) keep only the two pad-edge
+        // small widths (e.g. W=32 tiles) keep only the pad-edge
         // columns on the scalar path instead of up to 15. The overlap
         // recomputes identical values (same accumulation order).
-        if (x < s.W - 1 && s.W >= 18)
+        if (x < s.W - P && s.W >= 16 + 2 * P)
         {
-            conv2d_direct_tile_avx2<OCB>(s, oc_begin, n, y, s.W - 17);
-            x = s.W - 1;
+            conv2d_direct_tile_avx2<OCB, K>(s, oc_begin, n, y, s.W - P - 16);
+            x = s.W - P;
         }
 
         // Columns outside the full interior tiles (pad edges + remainder).
@@ -338,7 +344,7 @@ conv2d_direct_oc_block_avx2(const Conv2dDirectShape &s, int64_t oc_begin, int64_
         {
             for (int64_t lx = 0; lx < s.W; lx++)
             {
-                if (lx >= 1 && lx < x)
+                if (lx >= P && lx < x)
                 {
                     continue;
                 }
@@ -346,6 +352,37 @@ conv2d_direct_oc_block_avx2(const Conv2dDirectShape &s, int64_t oc_begin, int64_
                     conv2d_direct_pixel(s, n, y, lx, oc_begin + oc);
             }
         }
+    }
+}
+
+template <int K>
+static void conv2d_direct_rows_avx2(const Conv2dDirectShape &s, int64_t row_begin, int64_t row_end)
+{
+    for (int64_t oc_begin = 0; oc_begin < s.OC;)
+    {
+        const int64_t rem = s.OC - oc_begin;
+        if (rem >= 4)
+        {
+            // 4 output channels x 16 wide = 8 YMM accumulators; with
+            // the input/weight operand registers this stays within
+            // the 16 YMM registers instead of spilling to the stack.
+            conv2d_direct_oc_block_avx2<4, K>(s, oc_begin, row_begin, row_end);
+            oc_begin += 4;
+            continue;
+        }
+        switch (rem)
+        {
+            case 3:
+                conv2d_direct_oc_block_avx2<3, K>(s, oc_begin, row_begin, row_end);
+                break;
+            case 2:
+                conv2d_direct_oc_block_avx2<2, K>(s, oc_begin, row_begin, row_end);
+                break;
+            default:
+                conv2d_direct_oc_block_avx2<1, K>(s, oc_begin, row_begin, row_end);
+                break;
+        }
+        oc_begin = s.OC;
     }
 }
 #endif
@@ -376,6 +413,9 @@ static void conv2d_direct_custom_op(struct ggml_tensor *dst, int ith, int nth, v
     GGML_ASSERT(dst->data != input->data && dst->data != weight->data);
     s.out_c = (int64_t)(dst->nb[2] / sizeof(float));
     s.out_n = (int64_t)(dst->nb[3] / sizeof(float));
+    s.KW = weight->ne[0];
+    s.KH = weight->ne[1];
+    s.PAD = s.KW / 2; // gate in apply_conv2d_direct ensures pad == K/2
 
     const int64_t rows_total = s.H * s.N;
     const int64_t rows_per_thread = (rows_total + nth - 1) / nth;
@@ -390,33 +430,16 @@ static void conv2d_direct_custom_op(struct ggml_tensor *dst, int ith, int nth, v
 #if UPSCALER_CONV_HAS_AVX2_RUNTIME
     if (conv2d_direct_has_avx2_fma())
     {
-        for (int64_t oc_begin = 0; oc_begin < s.OC;)
+        if (s.KW == 1 && s.KH == 1)
         {
-            const int64_t rem = s.OC - oc_begin;
-            if (rem >= 4)
-            {
-                // 4 output channels x 16 wide = 8 YMM accumulators; with
-                // the input/weight operand registers this stays within
-                // the 16 YMM registers instead of spilling to the stack.
-                conv2d_direct_oc_block_avx2<4>(s, oc_begin, row_begin, row_end);
-                oc_begin += 4;
-                continue;
-            }
-            switch (rem)
-            {
-                case 3:
-                    conv2d_direct_oc_block_avx2<3>(s, oc_begin, row_begin, row_end);
-                    break;
-                case 2:
-                    conv2d_direct_oc_block_avx2<2>(s, oc_begin, row_begin, row_end);
-                    break;
-                default:
-                    conv2d_direct_oc_block_avx2<1>(s, oc_begin, row_begin, row_end);
-                    break;
-            }
-            oc_begin = s.OC;
+            conv2d_direct_rows_avx2<1>(s, row_begin, row_end);
+            return;
         }
-        return;
+        if (s.KW == 3 && s.KH == 3)
+        {
+            conv2d_direct_rows_avx2<3>(s, row_begin, row_end);
+            return;
+        }
     }
 #endif
 
@@ -424,18 +447,23 @@ static void conv2d_direct_custom_op(struct ggml_tensor *dst, int ith, int nth, v
 }
 
 struct ggml_tensor *apply_conv2d_direct(struct upscaler_context *uctx, struct ggml_context *ctx,
-                                        struct ggml_tensor *input, struct ggml_tensor *weight)
+                                        struct ggml_tensor *input, struct ggml_tensor *weight,
+                                        int64_t pad)
 {
-    // Fast path: direct CPU kernel for the exact SRVGG conv form (3x3,
-    // stride 1, pad 1, dilation 1, groups 1, F32 contiguous). Custom ops
-    // only exist on the CPU backend, so other backends keep the current
-    // ggml_conv_2d graph unchanged. ggml_custom_4d (not map_custom2/3)
-    // gives dst the output shape [W,H,OC,N] directly when OC != IC,
-    // without a dummy first operand.
+    // Fast path: direct CPU kernel for stride 1, dilation 1, groups 1,
+    // 1x1 (pad 0) or 3x3 (pad 1), F32 contiguous input/weight. Custom
+    // ops only exist on the CPU backend, so other backends keep the
+    // ggml_conv_2d graph with the caller's original pad. The explicit
+    // pad argument keeps the fallback exact for any site (e.g. SRCNN's
+    // mixed kernels under pad 1): fast path fires only when
+    // pad == K/2, everything else falls back verbatim. ggml_custom_4d
+    // (not map_custom2/3) gives dst the output shape [W,H,OC,N]
+    // directly when OC != IC, without a dummy first operand.
     const bool fast_cpu = uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
                           input->type == GGML_TYPE_F32 && weight->type == GGML_TYPE_F32 &&
                           ggml_is_contiguous(input) && ggml_is_contiguous(weight) &&
-                          weight->ne[0] == 3 && weight->ne[1] == 3 &&
+                          weight->ne[0] == weight->ne[1] &&
+                          (weight->ne[0] == 1 || weight->ne[0] == 3) && pad == weight->ne[0] / 2 &&
                           weight->ne[2] == input->ne[2] && weight->ne[3] >= 1 && input->ne[3] >= 1;
     if (fast_cpu)
     {
@@ -444,7 +472,7 @@ struct ggml_tensor *apply_conv2d_direct(struct upscaler_context *uctx, struct gg
                               input->ne[3], args, 2, conv2d_direct_custom_op, GGML_N_TASKS_MAX,
                               NULL);
     }
-    return ggml_conv_2d(ctx, weight, input, 1, 1, 1, 1, 1, 1);
+    return ggml_conv_2d(ctx, weight, input, 1, 1, (int)pad, (int)pad, 1, 1);
 }
 
 bool upscaler_alloc_weight_buffer(struct upscaler_context *uctx,

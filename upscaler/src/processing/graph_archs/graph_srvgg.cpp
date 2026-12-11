@@ -19,7 +19,7 @@ struct ggml_cgraph *build_srvgg_graph_runtime(
             return NULL;
         }
         // Direct register-blocked conv on CPU; ggml_conv_2d elsewhere.
-        x = apply_conv2d_direct(uctx, ctx, x, weight);
+        x = apply_conv2d_direct(uctx, ctx, x, weight, 1);
         char activation_name[32];
         snprintf(activation_name, sizeof(activation_name), "body.%d.weight",
                  layer + 1);
@@ -39,7 +39,7 @@ struct ggml_cgraph *build_srvgg_graph_runtime(
     if (!final_weight || !final_bias) {
         return NULL;
     }
-    x = apply_conv2d_direct(uctx, ctx, x, final_weight);
+    x = apply_conv2d_direct(uctx, ctx, x, final_weight, 1);
     x = ggml_add(ctx, x, final_bias);
     ggml_set_name(x, "output");
     ggml_set_output(x);

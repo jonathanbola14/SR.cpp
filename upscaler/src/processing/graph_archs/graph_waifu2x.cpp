@@ -11,7 +11,7 @@ struct ggml_cgraph *build_waifu2x_graph_runtime(struct upscaler_context *uctx, s
     struct ggml_tensor *b = create_bias_tensor(uctx, ctx, "input.bias");
     
     if (w && b) {
-        x = ggml_conv_2d(ctx, w, x, 1, 1, 1, 1, 1, 1);
+        x = apply_conv2d_direct(uctx, ctx, x, w, 1);
         x = ggml_add(ctx, x, b);
         x = ggml_leaky_relu(ctx, x, 0.2f, false);
         
@@ -24,7 +24,7 @@ struct ggml_cgraph *build_waifu2x_graph_runtime(struct upscaler_context *uctx, s
             struct ggml_tensor *rb = create_bias_tensor(uctx, ctx, rb_name);
             
             if (rw && rb) {
-                struct ggml_tensor *res = ggml_conv_2d(ctx, rw, x, 1, 1, 1, 1, 1, 1);
+                struct ggml_tensor *res = apply_conv2d_direct(uctx, ctx, x, rw, 1);
                 res = ggml_add(ctx, res, rb);
                 res = ggml_leaky_relu(ctx, res, 0.2f, false);
                 
@@ -36,7 +36,7 @@ struct ggml_cgraph *build_waifu2x_graph_runtime(struct upscaler_context *uctx, s
                 struct ggml_tensor *rb2 = create_bias_tensor(uctx, ctx, rb2_name);
                 
                 if (rw2 && rb2) {
-                    res = ggml_conv_2d(ctx, rw2, res, 1, 1, 1, 1, 1, 1);
+                    res = apply_conv2d_direct(uctx, ctx, res, rw2, 1);
                     res = ggml_add(ctx, res, rb2);
                 }
                 
@@ -50,7 +50,7 @@ struct ggml_cgraph *build_waifu2x_graph_runtime(struct upscaler_context *uctx, s
             if (uw && ub) {
                 x = ggml_interpolate(ctx, x, x->ne[0] * uctx->scale_factor, x->ne[1] * uctx->scale_factor, x->ne[2], x->ne[3],
                     GGML_SCALE_MODE_BICUBIC | GGML_SCALE_FLAG_ALIGN_CORNERS);
-                x = ggml_conv_2d(ctx, uw, x, 1, 1, 1, 1, 1, 1);
+                x = apply_conv2d_direct(uctx, ctx, x, uw, 1);
                 x = ggml_add(ctx, x, ub);
             }
         }
@@ -58,7 +58,7 @@ struct ggml_cgraph *build_waifu2x_graph_runtime(struct upscaler_context *uctx, s
         struct ggml_tensor *ow = create_weight_tensor(uctx, ctx, "output.weight");
         struct ggml_tensor *ob = create_bias_tensor(uctx, ctx, "output.bias");
         if (ow && ob) {
-            x = ggml_conv_2d(ctx, ow, x, 1, 1, 1, 1, 1, 1);
+            x = apply_conv2d_direct(uctx, ctx, x, ow, 1);
             x = ggml_add(ctx, x, ob);
         }
         

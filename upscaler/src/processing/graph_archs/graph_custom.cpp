@@ -37,8 +37,8 @@ struct ggml_cgraph *build_custom_graph_runtime(struct upscaler_context *uctx, st
         std::string base = w_name.substr(0, w_name.size() - 7);
         std::string b_name = base + ".bias";
         struct ggml_tensor *b = create_bias_tensor(uctx, ctx, b_name.c_str());
-        
-        x = ggml_conv_2d(ctx, w, x, 1, 1, 1, 1, 1, 1);
+
+        x = apply_conv2d_direct(uctx, ctx, x, w, 1);
         if (b) {
             x = ggml_add(ctx, x, b);
         }

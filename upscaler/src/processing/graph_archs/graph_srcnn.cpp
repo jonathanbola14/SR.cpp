@@ -24,7 +24,7 @@ struct ggml_cgraph *build_srcnn_graph_runtime(struct upscaler_context *uctx, str
         struct ggml_tensor *w = create_weight_tensor(uctx, ctx, "features.0.weight");
         struct ggml_tensor *b = create_bias_tensor(uctx, ctx, "features.0.bias");
         if (w && b) {
-            x = ggml_conv_2d(ctx, w, x, 1, 1, 1, 1, 1, 1);
+            x = apply_conv2d_direct(uctx, ctx, x, w, 1);
             x = ggml_add(ctx, x, b);
             x = ggml_relu(ctx, x);
 
@@ -36,7 +36,7 @@ struct ggml_cgraph *build_srcnn_graph_runtime(struct upscaler_context *uctx, str
                 struct ggml_tensor *fw = create_weight_tensor(uctx, ctx, w_name);
                 struct ggml_tensor *fb = create_bias_tensor(uctx, ctx, b_name);
                 if (fw && fb) {
-                    x = ggml_conv_2d(ctx, fw, x, 1, 1, 1, 1, 1, 1);
+                    x = apply_conv2d_direct(uctx, ctx, x, fw, 1);
                     x = ggml_add(ctx, x, fb);
                     x = ggml_relu(ctx, x);
                 }
@@ -46,7 +46,7 @@ struct ggml_cgraph *build_srcnn_graph_runtime(struct upscaler_context *uctx, str
             struct ggml_tensor *up_w = create_weight_tensor(uctx, ctx, "upsample.weight");
             struct ggml_tensor *up_b = create_bias_tensor(uctx, ctx, "upsample.bias");
             if (up_w && up_b) {
-                x = ggml_conv_2d(ctx, up_w, x, 1, 1, 1, 1, 1, 1);
+                x = apply_conv2d_direct(uctx, ctx, x, up_w, 1);
                 x = ggml_add(ctx, x, up_b);
             }
         }
@@ -59,7 +59,7 @@ struct ggml_cgraph *build_srcnn_graph_runtime(struct upscaler_context *uctx, str
         struct ggml_tensor *w = create_weight_tensor(uctx, ctx, "conv1.weight");
         struct ggml_tensor *b = create_bias_tensor(uctx, ctx, "conv1.bias");
         if (w && b) {
-            x = ggml_conv_2d(ctx, w, x, 1, 1, 1, 1, 1, 1);
+            x = apply_conv2d_direct(uctx, ctx, x, w, 1);
             x = ggml_add(ctx, x, b);
             x = ggml_relu(ctx, x);
 
@@ -71,7 +71,7 @@ struct ggml_cgraph *build_srcnn_graph_runtime(struct upscaler_context *uctx, str
                 struct ggml_tensor *fw = create_weight_tensor(uctx, ctx, w_name);
                 struct ggml_tensor *fb = create_bias_tensor(uctx, ctx, b_name);
                 if (fw && fb) {
-                    x = ggml_conv_2d(ctx, fw, x, 1, 1, 1, 1, 1, 1);
+                    x = apply_conv2d_direct(uctx, ctx, x, fw, 1);
                     x = ggml_add(ctx, x, fb);
                     if (i < 19) x = ggml_relu(ctx, x);  // No ReLU after last conv
                 }

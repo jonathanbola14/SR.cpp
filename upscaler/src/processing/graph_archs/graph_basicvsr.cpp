@@ -14,7 +14,7 @@ struct ggml_cgraph *build_basicvsr_graph_runtime(struct upscaler_context *uctx, 
     struct ggml_tensor *w = create_weight_tensor(uctx, ctx, "spynet.feat.weight");
     struct ggml_tensor *b = create_bias_tensor(uctx, ctx, "spynet.feat.bias");
     if (w && b) {
-        x = ggml_conv_2d(ctx, w, x, 1, 1, 1, 1, 1, 1);
+        x = apply_conv2d_direct(uctx, ctx, x, w, 1);
         x = ggml_add(ctx, x, b);
         x = ggml_leaky_relu(ctx, x, 0.1f, false);
     }
@@ -27,7 +27,7 @@ struct ggml_cgraph *build_basicvsr_graph_runtime(struct upscaler_context *uctx, 
         struct ggml_tensor *rw = create_weight_tensor(uctx, ctx, w_name);
         struct ggml_tensor *rb = create_bias_tensor(uctx, ctx, b_name);
         if (rw && rb) {
-            struct ggml_tensor *res = ggml_conv_2d(ctx, rw, x, 1, 1, 1, 1, 1, 1);
+            struct ggml_tensor *res = apply_conv2d_direct(uctx, ctx, x, rw, 1);
             res = ggml_add(ctx, res, rb);
             res = ggml_leaky_relu(ctx, res, 0.1f, false);
             
@@ -37,7 +37,7 @@ struct ggml_cgraph *build_basicvsr_graph_runtime(struct upscaler_context *uctx, 
             struct ggml_tensor *rw2 = create_weight_tensor(uctx, ctx, w2_name);
             struct ggml_tensor *rb2 = create_bias_tensor(uctx, ctx, b2_name);
             if (rw2 && rb2) {
-                res = ggml_conv_2d(ctx, rw2, res, 1, 1, 1, 1, 1, 1);
+                res = apply_conv2d_direct(uctx, ctx, res, rw2, 1);
                 res = ggml_add(ctx, res, rb2);
                 x = ggml_add(ctx, x, res);
             }
@@ -49,7 +49,7 @@ struct ggml_cgraph *build_basicvsr_graph_runtime(struct upscaler_context *uctx, 
         struct ggml_tensor *uw = create_weight_tensor(uctx, ctx, "upsample.weight");
         struct ggml_tensor *ub = create_bias_tensor(uctx, ctx, "upsample.bias");
         if (uw && ub) {
-            x = ggml_conv_2d(ctx, uw, x, 1, 1, 1, 1, 1, 1);
+            x = apply_conv2d_direct(uctx, ctx, x, uw, 1);
             x = ggml_add(ctx, x, ub);
         }
     }
