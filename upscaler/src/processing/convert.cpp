@@ -134,7 +134,10 @@ void upscaler_convert_input_to_float32(const void *input, float *output, int N, 
                         }
                         exp++;
                         mant &= ~0x400;
-                        f32 = (sign << 31) | (exp << 23) | (mant << 13);
+                        // Normalized subnormal: biased f32 exponent is exp+112
+                        // (same offset as the normal branch). Using exp alone
+                        // produced garbage/NaN for tiny f16 inputs.
+                        f32 = (sign << 31) | ((exp + 112) << 23) | (mant << 13);
                     }
                 }
                 else if (exp == 31)
