@@ -134,6 +134,8 @@ void upscaler_free(struct upscaler_context *ctx)
         ggml_backend_synchronize(ctx->backend);
     }
     free(ctx->async_input_copy);
+    free(ctx->scratch_input);
+    free(ctx->scratch_output);
     if (ctx->async_event)
     {
         ggml_backend_event_free(ctx->async_event);

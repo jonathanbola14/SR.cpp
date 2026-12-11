@@ -78,91 +78,148 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
         return UPSCALER_ERROR_CHANNEL_MISMATCH;
     }
 
+    bool own_profile = !upscaler_profile_enabled;
+    if (own_profile)
+    {
+        upscaler_profile_init();
+    }
+
     double t0;
 
-    // Recreate the compute context for every graph build
-    t0 = upscaler_profile_now_ms();
-    if (ctx->compute_ctx)
-    {
-        ggml_free(ctx->compute_ctx);
-        ctx->compute_ctx = NULL;
-    }
-    struct ggml_init_params params = {
-        /*.mem_size   =*/upscaler_compute_context_size(ctx),
-        /*.mem_buffer =*/NULL,
-        /*.no_alloc   =*/true,
-    };
-    ctx->compute_ctx = ggml_init(params);
-    if (!ctx->compute_ctx)
-    {
-        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                           "Failed to create compute context");
-        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-    }
-    ctx->compute_ctx_dirty = false;
+    struct ggml_tensor *input_tensor = NULL;
+    struct ggml_cgraph *gf = NULL;
+    struct ggml_tensor *output_tensor = NULL;
 
-    // Create input tensor
-    struct ggml_tensor *input_tensor =
-        ggml_new_tensor_4d(ctx->compute_ctx, GGML_TYPE_F32, W, H, C, N);
-    ggml_set_name(input_tensor, "input");
-    ggml_set_input(input_tensor);
+    bool cache_hit = ctx->graph_cached && !ctx->compute_ctx_dirty && ctx->graph &&
+                     ctx->input_tensor && ctx->output_tensor && ctx->cached_N == N &&
+                     ctx->cached_H == H && ctx->cached_W == W && ctx->cached_C == C &&
+                     ctx->cached_out_H == out_H && ctx->cached_out_W == out_W &&
+                     ctx->cached_mode == mode;
 
-    struct ggml_cgraph *gf = upscaler_build_model_graph_runtime(ctx, ctx->compute_ctx, input_tensor,
-                                                                out_H, out_W, mode, 1);
-    if (!gf)
+    if (cache_hit)
     {
-        upscaler_set_error(UPSCALER_ERROR_GRAPH_BUILD_FAILED,
-                           "Failed to build graph for the loaded model");
-        return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
+        gf = ctx->graph;
+        input_tensor = ctx->input_tensor;
+        output_tensor = ctx->output_tensor;
+        if (upscaler_profile_enabled)
+            g_profile_data.tile_count++;
     }
-    upscaler_profile_accum(&g_profile_data.build_ms, t0);
-    if (upscaler_profile_enabled)
-        g_profile_data.tile_count++;
+    else
+    {
+        ctx->graph_cached = false;
 
-    // Allocate graph
-    t0 = upscaler_profile_now_ms();
-    if (!ctx->allocr)
-    {
-        ctx->allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));
-    }
-    if (!ctx->allocr || !ggml_gallocr_alloc_graph(ctx->allocr, gf))
-    {
-        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                           "Failed to allocate model graph");
-        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-    }
-    upscaler_profile_accum(&g_profile_data.galloc_ms, t0);
+        // Recreate the compute context for graph build
+        t0 = upscaler_profile_now_ms();
+        if (ctx->compute_ctx)
+        {
+            ggml_free(ctx->compute_ctx);
+            ctx->compute_ctx = NULL;
+        }
+        struct ggml_init_params params = {
+            /*.mem_size   =*/upscaler_compute_context_size(ctx),
+            /*.mem_buffer =*/NULL,
+            /*.no_alloc   =*/true,
+        };
+        ctx->compute_ctx = ggml_init(params);
+        if (!ctx->compute_ctx)
+        {
+            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                               "Failed to create compute context");
+            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+        ctx->compute_ctx_dirty = false;
 
-    // Load model weights
-    t0 = upscaler_profile_now_ms();
-    if (!upscaler_load_model_weights(ctx, gf))
-    {
-        upscaler_set_error(UPSCALER_ERROR_GRAPH_BUILD_FAILED,
-                           "Failed to load model weights into the backend");
-        return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
-    }
-    upscaler_profile_accum(&g_profile_data.weight_upload_ms, t0);
+        // Create input tensor
+        input_tensor = ggml_new_tensor_4d(ctx->compute_ctx, GGML_TYPE_F32, W, H, C, N);
+        ggml_set_name(input_tensor, "input");
+        ggml_set_input(input_tensor);
 
-    struct ggml_tensor *output_tensor = ggml_graph_get_tensor(gf, "output");
-    if (!output_tensor)
-    {
-        upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED,
-                           "Model graph does not contain an output tensor");
-        return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+        gf = upscaler_build_model_graph_runtime(ctx, ctx->compute_ctx, input_tensor, out_H, out_W,
+                                                mode, 1);
+        if (!gf)
+        {
+            upscaler_set_error(UPSCALER_ERROR_GRAPH_BUILD_FAILED,
+                               "Failed to build graph for the loaded model");
+            return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
+        }
+        upscaler_profile_accum(&g_profile_data.build_ms, t0);
+        if (upscaler_profile_enabled)
+            g_profile_data.tile_count++;
+
+        // Allocate graph
+        t0 = upscaler_profile_now_ms();
+        if (!ctx->allocr)
+        {
+            ctx->allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));
+        }
+        if (!ctx->allocr || !ggml_gallocr_alloc_graph(ctx->allocr, gf))
+        {
+            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                               "Failed to allocate model graph");
+            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+        upscaler_profile_accum(&g_profile_data.galloc_ms, t0);
+
+        // Load model weights
+        t0 = upscaler_profile_now_ms();
+        if (!upscaler_load_model_weights(ctx, gf))
+        {
+            upscaler_set_error(UPSCALER_ERROR_GRAPH_BUILD_FAILED,
+                               "Failed to load model weights into the backend");
+            return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
+        }
+        upscaler_profile_accum(&g_profile_data.weight_upload_ms, t0);
+
+        output_tensor = ggml_graph_get_tensor(gf, "output");
+        if (!output_tensor)
+        {
+            upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED,
+                               "Model graph does not contain an output tensor");
+            return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+        }
+
+        ctx->graph = gf;
+        ctx->input_tensor = input_tensor;
+        ctx->output_tensor = output_tensor;
+        ctx->cached_N = N;
+        ctx->cached_H = H;
+        ctx->cached_W = W;
+        ctx->cached_C = C;
+        ctx->cached_out_H = out_H;
+        ctx->cached_out_W = out_W;
+        ctx->cached_mode = mode;
+        ctx->graph_cached = true;
     }
 
     size_t tensor_size = (size_t)N * H * W * C * sizeof(float);
-    float *ggml_input = (float *)malloc(tensor_size);
-    size_t model_output_size = ggml_nbytes(output_tensor);
-    float *ggml_output = (float *)malloc(model_output_size);
-    if (!ggml_input || !ggml_output)
+    if (tensor_size > ctx->scratch_input_bytes)
     {
-        free(ggml_input);
-        free(ggml_output);
-        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                           "Failed to allocate layout conversion buffers");
-        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+        float *new_buf = (float *)realloc(ctx->scratch_input, tensor_size);
+        if (!new_buf)
+        {
+            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                               "Failed to allocate layout conversion buffers");
+            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+        ctx->scratch_input = new_buf;
+        ctx->scratch_input_bytes = tensor_size;
     }
+    float *ggml_input = ctx->scratch_input;
+
+    size_t model_output_size = ggml_nbytes(output_tensor);
+    if (model_output_size > ctx->scratch_output_bytes)
+    {
+        float *new_buf = (float *)realloc(ctx->scratch_output, model_output_size);
+        if (!new_buf)
+        {
+            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                               "Failed to allocate layout conversion buffers");
+            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+        ctx->scratch_output = new_buf;
+        ctx->scratch_output_bytes = model_output_size;
+    }
+    float *ggml_output = ctx->scratch_output;
 
     // Upload input
     t0 = upscaler_profile_now_ms();
@@ -174,8 +231,6 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
     t0 = upscaler_profile_now_ms();
     if (ggml_backend_graph_compute(ctx->backend, gf) != GGML_STATUS_SUCCESS)
     {
-        free(ggml_input);
-        free(ggml_output);
         upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED, "Graph compute failed");
         return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
     }
@@ -193,16 +248,16 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
     if (!upscaler_store_model_output(ctx, output_tensor, ggml_output, input, N, H, W, C, out_H,
                                      out_W, output))
     {
-        free(ggml_input);
-        free(ggml_output);
         upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED,
                            "Model output shape is incompatible with the requested scale");
         return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
     }
     upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
 
-    free(ggml_input);
-    free(ggml_output);
+    if (own_profile)
+    {
+        upscaler_profile_finalize();
+    }
 
     return UPSCALER_SUCCESS;
 }

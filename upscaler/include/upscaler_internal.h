@@ -38,11 +38,27 @@ struct upscaler_context
     bool async_pending;
     bool compute_ctx_dirty; // Flag to indicate compute_ctx needs rebuilding
 
+    // Cached graph state for upscaler_process_ex
+    int cached_N;
+    int cached_H;
+    int cached_W;
+    int cached_C;
+    int cached_out_H;
+    int cached_out_W;
+    upscaler_scale_mode cached_mode;
+    bool graph_cached;
+
     // Cache of pre-built tile graphs (owned by tile_graph.cpp, freed in upscaler_free)
     void *tile_graph_cache;
 
     // Cache of tile-memory estimates (owned by tiling.cpp, freed in upscaler_free)
     void *tile_mem_cache;
+
+    // Persistent scratch buffers for layout conversion
+    float *scratch_input;
+    size_t scratch_input_bytes;
+    float *scratch_output;
+    size_t scratch_output_bytes;
 
     // Model metadata
     char architecture[64];
