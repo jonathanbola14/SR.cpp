@@ -258,9 +258,12 @@ int upscaler_process_with_options(struct upscaler_context *ctx, const void *inpu
         return upscaler_process_tiled(ctx, input, N, H, W, C, output, options);
     }
 
-    // Non-tiled path with dtype conversion
+    // Non-tiled path: delegate to upscaler_process_ex, which caches the built
+    // graph (by shape/mode) and reuses scratch buffers across calls. Rebuilding
+    // the graph and re-uploading weights here on every call was the dominant
+    // cost of repeated non-tiled processing.
     float *float_input = NULL;
-    float *float_output = NULL;
+    const float *effective_input = (const float *)input;
 
     if (options->input_dtype != UPSCALER_DTYPE_FLOAT32)
     {
@@ -268,193 +271,73 @@ int upscaler_process_with_options(struct upscaler_context *ctx, const void *inpu
         float_input = (float *)malloc(input_size * sizeof(float));
         if (!float_input)
         {
+            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                               "Failed to allocate converted input buffer");
             return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
         }
         upscaler_convert_input_to_float32(input, float_input, N, H, W, C, options->input_dtype);
-        input = float_input;
+        effective_input = float_input;
     }
 
-    size_t input_size = (size_t)N * H * W * C * sizeof(float);
+    // Progress at start (before compute, as before)
+    if (options->progress_cb && !options->progress_cb(0.0f, options->progress_user_data))
+    {
+        free(float_input);
+        return UPSCALER_ERROR_PROGRESS_CANCELLED;
+    }
+
+    // process_ex writes float32 NHWC. Write directly to the caller's output in
+    // the common float32/no-callback case; otherwise use a temporary buffer so
+    // dtype conversion (and a possible cancel at 0.5) keeps the old semantics
+    // of not touching the caller's output until the final copy/conversion.
     size_t output_size = (size_t)N * out_H * out_W * out_C * sizeof(float);
-    float *ggml_input = (float *)malloc(input_size);
-    float *ggml_output = (float *)malloc(output_size);
-    float_output = (float *)malloc(output_size);
-    if (!ggml_input || !ggml_output || !float_output)
+    float *float_output = (float *)output;
+    float *temp_output = NULL;
+    if (options->output_dtype != UPSCALER_DTYPE_FLOAT32 || options->progress_cb)
     {
-        free(float_input);
-        free(ggml_input);
-        free(ggml_output);
-        free(float_output);
-        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                           "Failed to allocate layout conversion buffers");
-        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-    }
-    upscaler_nhwc_to_ggml((const float *)input, ggml_input, N, H, W, C);
-
-    // Recreate the compute context for every graph build
-    if (ctx->compute_ctx)
-    {
-        ggml_free(ctx->compute_ctx);
-        ctx->compute_ctx = NULL;
-    }
-    struct ggml_init_params params = {
-        /*.mem_size   =*/upscaler_compute_context_size(ctx),
-        /*.mem_buffer =*/NULL,
-        /*.no_alloc   =*/true,
-    };
-    ctx->compute_ctx = ggml_init(params);
-    if (!ctx->compute_ctx)
-    {
-        free(float_input);
-        free(ggml_input);
-        free(ggml_output);
-        free(float_output);
-        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                           "Failed to create compute context");
-        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-    }
-    ctx->compute_ctx_dirty = false;
-
-    // Create input tensor
-    struct ggml_tensor *input_tensor =
-        ggml_new_tensor_4d(ctx->compute_ctx, GGML_TYPE_F32, W, H, C, N);
-    ggml_set_name(input_tensor, "input");
-    ggml_set_input(input_tensor);
-
-    struct ggml_cgraph *gf = upscaler_build_model_graph_runtime(
-        ctx, ctx->compute_ctx, input_tensor, out_H, out_W, options->scale_mode, 1);
-    if (!gf)
-    {
-        free(float_input);
-        free(ggml_input);
-        free(ggml_output);
-        free(float_output);
-        upscaler_set_error(UPSCALER_ERROR_GRAPH_BUILD_FAILED,
-                           "Failed to build graph for the loaded model");
-        return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
-    }
-
-    // Allocate graph
-    if (!ctx->allocr)
-    {
-        ctx->allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));
-    }
-    if (!ctx->allocr || !ggml_gallocr_alloc_graph(ctx->allocr, gf))
-    {
-        free(float_input);
-        free(ggml_input);
-        free(ggml_output);
-        free(float_output);
-        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                           "Failed to allocate model graph");
-        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-    }
-
-    // Load model weights
-    if (!upscaler_load_model_weights(ctx, gf))
-    {
-        free(float_input);
-        free(ggml_input);
-        free(ggml_output);
-        free(float_output);
-        upscaler_set_error(UPSCALER_ERROR_GRAPH_BUILD_FAILED, "Failed to load model weights");
-        return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
-    }
-
-    // Copy input data to tensor
-    ggml_backend_tensor_set(input_tensor, ggml_input, 0, input_size);
-
-    // Progress callback at start
-    if (options->progress_cb)
-    {
-        if (!options->progress_cb(0.0f, options->progress_user_data))
+        temp_output = (float *)malloc(output_size);
+        if (!temp_output)
         {
             free(float_input);
-            free(ggml_input);
-            free(ggml_output);
-            free(float_output);
-            return UPSCALER_ERROR_PROGRESS_CANCELLED;
+            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                               "Failed to allocate output buffer");
+            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
         }
+        float_output = temp_output;
     }
 
-    // Run inference
-    if (ggml_backend_graph_compute(ctx->backend, gf) != GGML_STATUS_SUCCESS)
+    int proc_result = upscaler_process_ex(ctx, effective_input, N, H, W, C, float_output, out_H,
+                                          out_W, options->scale_mode);
+    if (proc_result != UPSCALER_SUCCESS)
     {
         free(float_input);
-        free(ggml_input);
-        free(ggml_output);
-        free(float_output);
-        upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED, "Graph compute failed");
-        return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+        free(temp_output);
+        return proc_result; // Error already set by upscaler_process_ex
     }
-    upscaler_dat_debug_dump(gf);
 
-    // Progress callback after compute
-    if (options->progress_cb)
+    // Progress after compute (before converting/copying to the caller's output)
+    if (options->progress_cb && !options->progress_cb(0.5f, options->progress_user_data))
     {
-        if (!options->progress_cb(0.5f, options->progress_user_data))
+        free(float_input);
+        free(temp_output);
+        return UPSCALER_ERROR_PROGRESS_CANCELLED;
+    }
+
+    if (temp_output)
+    {
+        if (options->output_dtype != UPSCALER_DTYPE_FLOAT32)
         {
-            free(float_input);
-            free(ggml_input);
-            free(ggml_output);
-            free(float_output);
-            return UPSCALER_ERROR_PROGRESS_CANCELLED;
+            upscaler_convert_output_from_float32(temp_output, output, N, out_H, out_W, out_C,
+                                                 options->output_dtype);
         }
-    }
-
-    // Get output tensor
-    struct ggml_tensor *output_tensor = ggml_graph_get_tensor(gf, "output");
-    if (!output_tensor)
-    {
-        free(float_input);
-        free(ggml_input);
-        free(ggml_output);
-        free(float_output);
-        upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED, "Output tensor not found");
-        return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
-    }
-
-    size_t graph_output_size = ggml_nbytes(output_tensor);
-    if (graph_output_size > output_size)
-    {
-        free(float_input);
-        free(ggml_input);
-        free(ggml_output);
-        free(float_output);
-        upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED,
-                           "Model output exceeds the allocated output buffer");
-        return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
-    }
-
-    // Copy and convert model output to NHWC
-    ggml_backend_tensor_get(output_tensor, ggml_output, 0, graph_output_size);
-    if (!upscaler_store_model_output(ctx, output_tensor, ggml_output, (const float *)input, N, H, W,
-                                     C, out_H, out_W, float_output))
-    {
-        free(float_input);
-        free(ggml_input);
-        free(ggml_output);
-        free(float_output);
-        upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED,
-                           "Model output shape is incompatible with the requested scale");
-        return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
-    }
-
-    // Convert output if needed
-    if (options->output_dtype != UPSCALER_DTYPE_FLOAT32)
-    {
-        upscaler_convert_output_from_float32(float_output, output, N, out_H, out_W, out_C,
-                                             options->output_dtype);
-    }
-    else
-    {
-        memcpy(output, float_output, output_size);
+        else
+        {
+            memcpy(output, temp_output, output_size);
+        }
     }
 
     free(float_input);
-    free(ggml_input);
-    free(ggml_output);
-    free(float_output);
+    free(temp_output);
 
     // Final progress callback
     if (options->progress_cb)
