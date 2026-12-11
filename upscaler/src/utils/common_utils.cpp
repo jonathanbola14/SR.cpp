@@ -1,11 +1,8 @@
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <upscaler_version.h>
-
-#include <thread>
 
 #include "../../include/upscaler_internal.h"
 
@@ -221,35 +218,17 @@ void upscaler_print_info(struct upscaler_context *ctx)
     printf("  Device ID: %d\n", ctx->device_id);
 }
 
-// Thread control
-static thread_local int g_num_threads = 0;
-
+// Thread control: delegates to backend_manager.cpp, which stores the
+// configured value, applies it to backends at creation, and pushes updates
+// to live CPU backends. n_threads <= 0 resets to env/default.
 void upscaler_set_num_threads(int num_threads)
 {
-    if (num_threads > 0)
-    {
-        g_num_threads = num_threads;
-        // Get CPU backend and set threads
-        ggml_backend_reg_t reg = ggml_backend_reg_by_name("CPU");
-        if (reg)
-        {
-            ggml_backend_dev_t dev = ggml_backend_reg_dev_get(reg, 0);
-            if (dev)
-            {
-                ggml_backend_t backend = ggml_backend_dev_init(dev, NULL);
-                if (backend)
-                {
-                    ggml_backend_cpu_set_n_threads(backend, num_threads);
-                    ggml_backend_free(backend);
-                }
-            }
-        }
-    }
+    upscaler_set_configured_num_threads(num_threads);
 }
 
 int upscaler_get_num_threads(void)
 {
-    return g_num_threads > 0 ? g_num_threads : std::thread::hardware_concurrency();
+    return upscaler_effective_num_threads();
 }
 
 // Log level

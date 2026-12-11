@@ -147,7 +147,10 @@ void upscaler_free(struct upscaler_context *ctx)
     if (ctx->graph_weight_buffer)
         ggml_backend_buffer_free(ctx->graph_weight_buffer);
     if (ctx->backend)
+    {
+        upscaler_unregister_backend(ctx->backend);
         ggml_backend_free(ctx->backend);
+    }
     if (ctx->compute_ctx)
         ggml_free(ctx->compute_ctx);
     if (ctx->model_ctx)

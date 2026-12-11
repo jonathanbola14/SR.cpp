@@ -92,6 +92,16 @@ bool upscaler_load_backends(char *error_msg, size_t error_msg_size);
 ggml_backend_t upscaler_init_backend(upscaler_backend_type backend_type, int device_id,
                                      char *error_msg, size_t error_msg_size);
 
+// CPU thread-count plumbing (implemented in backend_manager.cpp): the
+// effective count is programmatic setting > UPSCALER_NUM_THREADS env >
+// default. upscaler_apply_num_threads_to_backend() also registers the
+// backend so upscaler_set_num_threads() reaches live contexts;
+// upscaler_unregister_backend() must run before the backend is freed.
+int upscaler_effective_num_threads(void);
+void upscaler_apply_num_threads_to_backend(ggml_backend_t backend);
+void upscaler_unregister_backend(ggml_backend_t backend);
+void upscaler_set_configured_num_threads(int n_threads);
+
 // Graph building
 struct ggml_cgraph *upscaler_build_interpolation_graph(struct ggml_context *ctx,
                                                        struct ggml_tensor *input, int out_H,

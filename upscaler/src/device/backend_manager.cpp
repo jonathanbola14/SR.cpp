@@ -1,7 +1,11 @@
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ggml-cpu.h>
 #include <mutex>
+#include <thread>
+#include <vector>
 
 #include "../../include/upscaler_internal.h"
 
@@ -9,6 +13,41 @@ namespace
 {
 
     std::mutex backend_load_mutex;
+
+    // Configured CPU thread count (0 = unset: env/default applies). Written by
+    // upscaler_set_num_threads(); read when a CPU backend is created and when
+    // applying to live backends. Plain atomic: single-int invariant.
+    std::atomic<int> g_configured_num_threads{0};
+
+    // Live CPU backends created by upscaler_init_backend(), so that
+    // upscaler_set_num_threads() also reaches already-loaded contexts.
+    // A backend is unregistered in upscaler_free() before being freed (the
+    // only free site), so entries never dangle.
+    std::mutex g_live_cpu_backends_mutex;
+    std::vector<ggml_backend_t> g_live_cpu_backends;
+
+    int clamp_num_threads(int n)
+    {
+        if (n < 1)
+        {
+            return 1;
+        }
+        if (n > GGML_MAX_N_THREADS)
+        {
+            return GGML_MAX_N_THREADS;
+        }
+        return n;
+    }
+
+    int default_num_threads()
+    {
+        unsigned int hc = std::thread::hardware_concurrency();
+        if (hc == 0)
+        {
+            return GGML_DEFAULT_N_THREADS;
+        }
+        return clamp_num_threads((int)hc);
+    }
 
     bool set_env(const char *name, const char *value)
     {
@@ -78,6 +117,90 @@ bool upscaler_load_backends(char *error_msg, size_t error_msg_size)
     return true;
 }
 
+// Effective CPU thread count: programmatic setting > UPSCALER_NUM_THREADS
+// env > default. This is the value applied to CPU backends, and what
+// upscaler_get_num_threads() reports.
+int upscaler_effective_num_threads(void)
+{
+    int n = g_configured_num_threads.load();
+    if (n <= 0)
+    {
+        const char *env = std::getenv("UPSCALER_NUM_THREADS");
+        if (env)
+        {
+            char *end = NULL;
+            long v = std::strtol(env, &end, 10);
+            if (end != env && v > 0)
+            {
+                n = (int)v;
+            }
+        }
+    }
+    if (n <= 0)
+    {
+        n = default_num_threads();
+    }
+    return clamp_num_threads(n);
+}
+
+// Apply the effective thread count to a CPU backend and register it as live
+// so later upscaler_set_num_threads() calls reach it. No-op for non-CPU
+// backends (ggml_backend_cpu_set_n_threads asserts on CPU backends only).
+void upscaler_apply_num_threads_to_backend(ggml_backend_t backend)
+{
+    if (!backend || !ggml_backend_is_cpu(backend))
+    {
+        return;
+    }
+    const int n_threads = upscaler_effective_num_threads();
+    std::lock_guard<std::mutex> lock(g_live_cpu_backends_mutex);
+    bool registered = false;
+    for (ggml_backend_t live : g_live_cpu_backends)
+    {
+        if (live == backend)
+        {
+            registered = true;
+            break;
+        }
+    }
+    if (!registered)
+    {
+        g_live_cpu_backends.push_back(backend);
+    }
+    ggml_backend_cpu_set_n_threads(backend, n_threads);
+}
+
+void upscaler_unregister_backend(ggml_backend_t backend)
+{
+    if (!backend)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_live_cpu_backends_mutex);
+    for (size_t i = 0; i < g_live_cpu_backends.size(); i++)
+    {
+        if (g_live_cpu_backends[i] == backend)
+        {
+            g_live_cpu_backends[i] = g_live_cpu_backends.back();
+            g_live_cpu_backends.pop_back();
+            return;
+        }
+    }
+}
+
+void upscaler_set_configured_num_threads(int n_threads)
+{
+    g_configured_num_threads.store(n_threads > 0 ? clamp_num_threads(n_threads) : 0);
+    const int effective = upscaler_effective_num_threads();
+    // Note: ggml stores the count in a plain int read during graph compute;
+    // callers should set this between processing calls, not concurrently.
+    std::lock_guard<std::mutex> lock(g_live_cpu_backends_mutex);
+    for (ggml_backend_t backend : g_live_cpu_backends)
+    {
+        ggml_backend_cpu_set_n_threads(backend, effective);
+    }
+}
+
 ggml_backend_t upscaler_init_backend(upscaler_backend_type backend_type, int device_id,
                                      char *error_msg, size_t error_msg_size)
 {
@@ -85,6 +208,8 @@ ggml_backend_t upscaler_init_backend(upscaler_backend_type backend_type, int dev
     {
         return nullptr;
     }
+
+    ggml_backend_t backend = nullptr;
 
     if (backend_type == UPSCALER_BACKEND_AUTO)
     {
@@ -94,13 +219,14 @@ ggml_backend_t upscaler_init_backend(upscaler_backend_type backend_type, int dev
 
         for (size_t i = 0; i < sizeof(preferred_backends) / sizeof(preferred_backends[0]); i++)
         {
-            ggml_backend_t backend = ggml_backend_init_by_name(preferred_backends[i], NULL);
+            backend = ggml_backend_init_by_name(preferred_backends[i], NULL);
             if (backend)
             {
-                return backend;
+                break;
             }
         }
-        return NULL;
+        upscaler_apply_num_threads_to_backend(backend);
+        return backend;
     }
 
     // Map upscaler backend to ggml backend name
@@ -131,6 +257,7 @@ ggml_backend_t upscaler_init_backend(upscaler_backend_type backend_type, int dev
     }
 
     // If device_id >= 0, try to get specific device
+    bool tried_device = false;
     if (device_id >= 0)
     {
         ggml_backend_dev_t device = NULL;
@@ -152,10 +279,17 @@ ggml_backend_t upscaler_init_backend(upscaler_backend_type backend_type, int dev
         }
         if (device)
         {
-            return ggml_backend_dev_init(device, NULL);
+            backend = ggml_backend_dev_init(device, NULL);
+            tried_device = true;
         }
     }
 
-    // Fallback to generic backend init by name
-    return ggml_backend_init_by_name(backend_name, NULL);
+    if (!tried_device)
+    {
+        // Fallback to generic backend init by name
+        backend = ggml_backend_init_by_name(backend_name, NULL);
+    }
+
+    upscaler_apply_num_threads_to_backend(backend);
+    return backend;
 }

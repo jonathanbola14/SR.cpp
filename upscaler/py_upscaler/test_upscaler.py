@@ -478,6 +478,44 @@ def test_thread_settings():
         print(f"Thread settings test failed: {e}")
 
 
+def test_thread_settings_apply_to_context(model_path, monkeypatch):
+    """set_num_threads must reach the live CPU backend, not just a getter.
+
+    Regression: the setter used to configure a disposable backend and store
+    a thread_local, so the real backend always ran with ggml's default of
+    4 threads. Now: programmed value > UPSCALER_NUM_THREADS env > default,
+    applied at backend creation and pushed to already-loaded contexts;
+    setting after the context is freed must not crash (backend registry).
+    """
+    print("\n=== Testing thread settings apply to context ===")
+    try:
+        upscaler.set_num_threads(2)
+        assert upscaler.get_num_threads() == 2
+
+        with upscaler.Context() as ctx:
+            ctx.load_model(model_path, backend=upscaler.BackendType.CPU)
+            # Set AFTER load: must apply to the live backend without crashing.
+            upscaler.set_num_threads(3)
+            assert upscaler.get_num_threads() == 3
+            img = create_test_image(32, 32, 3)
+            out = ctx.upscale(img)
+            assert out.shape == (64, 64, 3)
+            assert np.isfinite(out).all()
+
+        # Context freed (backend unregistered): setting must be a safe no-op
+        # for backends, while the configured value still updates.
+        upscaler.set_num_threads(5)
+        assert upscaler.get_num_threads() == 5
+
+        # Env fallback when nothing is programmed (set 0 = reset).
+        monkeypatch.setenv("UPSCALER_NUM_THREADS", "7")
+        upscaler.set_num_threads(0)
+        assert upscaler.get_num_threads() == 7
+        print("Thread settings apply: PASSED")
+    finally:
+        upscaler.set_num_threads(0)
+
+
 def test_log_level():
     """Test log level settings."""
     print("\n=== Testing log level ===")
