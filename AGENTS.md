@@ -91,9 +91,9 @@ Test quirks:
   backends via a registry (unregistered in `upscaler_free()` before `ggml_backend_free`); the setter
   is a plain int write in ggml, so call it between processing calls, not concurrently with compute.
   SRVGG's bias+PReLU is one fused custom op on CPU/F32 (`apply_prelu` in `graph_common.cpp`), falling
-  back to the relu/sub/mul/add decomposition on other backends. 1x1 (pad 0) and 3x3 (pad 1)
+  back to the relu/sub/mul/add decomposition on other backends. 1x1/3x3/5x5/7x7
   stride-1 convs across builders are likewise a direct register-blocked custom op
-  (`apply_conv2d_direct(..., pad)`, `ggml_custom_4d`) on CPU/F32 contiguous when `pad == K/2`
+  (`apply_conv2d_direct(..., pad)` in `conv2d_direct.cpp`, `ggml_custom_4d`) on CPU/F32 contiguous when `pad == K/2`
   — every other case (other backends, other kernels/pads, depthwise) falls back to the exact
   `ggml_conv_2d` call with the site's own pad; `graph_common.cpp` is compiled `-O3` per-file
   (see `upscaler/CMakeLists.txt`) so the kernel stays fast even in Debug builds.
