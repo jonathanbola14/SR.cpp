@@ -35,7 +35,7 @@ void test_cpp_api()
 }
 
 // The direct CPU conv kernel (apply_conv2d_direct custom op) must match
-// ggml_conv_2d for K in {1,3} across tile-boundary widths, tiny spatial
+// ggml_conv_2d for K in {1,3,5,7} across tile-boundary widths, tiny spatial
 // sizes (channel-attention GAP inputs are 1x1) and batches. Deterministic
 // LCG inputs; tolerance covers FMA-vs-separate-rounding order differences.
 static void test_direct_conv_equivalence()
@@ -47,7 +47,9 @@ static void test_direct_conv_equivalence()
     const Case cases[] = {
         {1, 1, 1, 3, 5, 1},   {1, 15, 2, 4, 4, 1},  {1, 16, 16, 3, 3, 1}, {1, 17, 19, 5, 7, 1},
         {1, 18, 18, 2, 6, 1}, {1, 32, 32, 4, 4, 2}, {3, 2, 2, 5, 3, 1},   {3, 17, 19, 4, 8, 1},
-        {3, 32, 16, 3, 4, 1}, {3, 33, 17, 6, 5, 2},
+        {3, 32, 16, 3, 4, 1}, {3, 33, 17, 6, 5, 2}, {5, 4, 4, 3, 4, 1},   {5, 20, 20, 3, 5, 1},
+        {5, 21, 5, 4, 3, 1},  {5, 32, 32, 3, 5, 1}, {7, 3, 30, 4, 2, 1},  {7, 22, 22, 3, 4, 1},
+        {7, 23, 7, 4, 3, 1},  {7, 40, 9, 5, 6, 2},
     };
     for (const Case &c : cases)
     {
@@ -95,6 +97,7 @@ static void test_direct_conv_equivalence()
         const float *a = (const float *)out_custom->data;
         const float *b = (const float *)out_ref->data;
         float maxdiff = 0.0f;
+        float maxabs = 0.0f;
         for (int64_t i = 0; i < n; i++)
         {
             assert(std::isfinite(a[i]));
@@ -103,8 +106,15 @@ static void test_direct_conv_equivalence()
             {
                 maxdiff = d;
             }
+            const float m = std::fabs(b[i]);
+            if (m > maxabs)
+            {
+                maxabs = m;
+            }
         }
-        if (!(maxdiff < 1e-3f))
+        // FMA vs separate rounding grows with the number of accumulated
+        // terms (K*K*IC); scale the tolerance with the output magnitude.
+        if (!(maxdiff < 1e-3f * (maxabs > 1.0f ? maxabs : 1.0f)))
         {
             printf("direct conv K=%lld W=%lld H=%lld IC=%lld OC=%lld N=%lld: maxdiff=%g\n",
                    (long long)c.K, (long long)c.W, (long long)c.H, (long long)c.IC, (long long)c.OC,

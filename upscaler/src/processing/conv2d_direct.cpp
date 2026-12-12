@@ -12,7 +12,7 @@
 #define UPSCALER_CONV_AVX2_TARGET
 #endif
 
-// Direct 1x1/3x3 convolution kernel (CPU, F32, contiguous, stride 1,
+// Direct 1x1/3x3/5x5/7x7 convolution kernel (CPU, F32, contiguous, stride 1,
 // dilation 1, pad = K/2): out[W,H,OC,N] = conv2d(input[W,H,IC,N],
 // weight[KW,KH,IC,OC]).
 // The ggml CPU conv path im2cols + GEMMs through vec_dot without register
@@ -281,15 +281,25 @@ static void conv2d_direct_custom_op(struct ggml_tensor *dst, int ith, int nth, v
 #if UPSCALER_CONV_HAS_AVX2_RUNTIME
     if (conv2d_direct_has_avx2_fma())
     {
-        if (s.KW == 1 && s.KH == 1)
+        if (s.KW == s.KH)
         {
-            conv2d_direct_rows_avx2<1>(s, row_begin, row_end);
-            return;
-        }
-        if (s.KW == 3 && s.KH == 3)
-        {
-            conv2d_direct_rows_avx2<3>(s, row_begin, row_end);
-            return;
+            switch (s.KW)
+            {
+                case 1:
+                    conv2d_direct_rows_avx2<1>(s, row_begin, row_end);
+                    return;
+                case 3:
+                    conv2d_direct_rows_avx2<3>(s, row_begin, row_end);
+                    return;
+                case 5:
+                    conv2d_direct_rows_avx2<5>(s, row_begin, row_end);
+                    return;
+                case 7:
+                    conv2d_direct_rows_avx2<7>(s, row_begin, row_end);
+                    return;
+                default:
+                    break;
+            }
         }
     }
 #endif
@@ -302,7 +312,7 @@ struct ggml_tensor *apply_conv2d_direct(struct upscaler_context *uctx, struct gg
                                         int64_t pad)
 {
     // Fast path: direct CPU kernel for stride 1, dilation 1, groups 1,
-    // 1x1 (pad 0) or 3x3 (pad 1), F32 contiguous input/weight. Custom
+    // 1x1/3x3/5x5/7x7 (pad K/2), F32 contiguous input/weight. Custom
     // ops only exist on the CPU backend, so other backends keep the
     // ggml_conv_2d graph with the caller's original pad. The explicit
     // pad argument keeps the fallback exact for any site (e.g. SRCNN's
@@ -310,12 +320,13 @@ struct ggml_tensor *apply_conv2d_direct(struct upscaler_context *uctx, struct gg
     // pad == K/2, everything else falls back verbatim. ggml_custom_4d
     // (not map_custom2/3) gives dst the output shape [W,H,OC,N]
     // directly when OC != IC, without a dummy first operand.
-    const bool fast_cpu = uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
-                          input->type == GGML_TYPE_F32 && weight->type == GGML_TYPE_F32 &&
-                          ggml_is_contiguous(input) && ggml_is_contiguous(weight) &&
-                          weight->ne[0] == weight->ne[1] &&
-                          (weight->ne[0] == 1 || weight->ne[0] == 3) && pad == weight->ne[0] / 2 &&
-                          weight->ne[2] == input->ne[2] && weight->ne[3] >= 1 && input->ne[3] >= 1;
+    const bool fast_cpu =
+        uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
+        input->type == GGML_TYPE_F32 && weight->type == GGML_TYPE_F32 &&
+        ggml_is_contiguous(input) && ggml_is_contiguous(weight) && weight->ne[0] == weight->ne[1] &&
+        (weight->ne[0] == 1 || weight->ne[0] == 3 || weight->ne[0] == 5 || weight->ne[0] == 7) &&
+        pad == weight->ne[0] / 2 && weight->ne[2] == input->ne[2] && weight->ne[3] >= 1 &&
+        input->ne[3] >= 1;
     if (fast_cpu)
     {
         struct ggml_tensor *args[2] = {input, weight};

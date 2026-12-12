@@ -25,7 +25,7 @@ struct ggml_tensor *apply_prelu(struct upscaler_context *uctx, struct ggml_conte
                                 struct ggml_tensor *input, struct ggml_tensor *weight,
                                 struct ggml_tensor *bias);
 // Convolution, stride 1, dilation 1, groups 1, symmetric pad `pad`
-// (1x1/pad 0 or 3x3/pad 1). On the CPU backend with F32 contiguous
+// (1x1/3x3/5x5/7x7, pad K/2). On the CPU backend with F32 contiguous
 // input/weight this is a single direct (register-blocked, no im2col)
 // custom op when pad == K/2; in every other case (other backend, other
 // kernel/pad) it falls back to ggml_conv_2d with the caller's pad.
