@@ -1,53 +1,59 @@
-# Build directories
+# Build output (out-of-source only)
 build/
+build-release/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Makefile
 *.so
 *.dylib
 *.dll
 *.pyd
 
-# Python cache
+# Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+.venv/
+.mypy_cache/
+.pytest_cache/
+.cache/
+*.egg-info/
+dist/
+.wheel/
 
-# Test outputs
+# Test and demo outputs (regenerated)
 *.ppm
-*.pgm
-*.png
 test_output_*
+assets/*_upscaled*.png
 
-# Model files (large, generated)
+# Local model zoo: large binaries, downloaded or converted locally.
+# Nothing under models/ is versioned; canonical test model is generated
+# into build/test_model.gguf by examples/create_test_model.
+models/*
 *.gguf
 *.pth
-*.bin
+*.pt
+*.safetensors
 *.onnx
 
-# IDE
+# Logs
+*.log
+
+# Graphify knowledge graph (generated over src/)
+src/graphify-out/
+
+# Local tooling config (machine-specific absolute paths)
+opencode.json
+
+# Personal scratch scripts kept locally
+debug_dat.py
+
+# Editor / OS
 .vscode/
 .idea/
 *.swp
 *.swo
-
-# OS
 .DS_Store
 Thumbs.db
-
-# CMake
-CMakeCache.txt
-CMakeFiles/
-cmake_install.cmake
-Makefile
-CTestTestfile.cmake
-*.cmake
-
-# Distribution
-dist/
-build/
-*.egg-info/
-.wheel/
-
-# Logs
-*.log
-test.py
-fix_pybind11.py
