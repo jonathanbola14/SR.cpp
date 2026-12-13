@@ -1,0 +1,48 @@
+#version 450
+
+#include "types.glsl"
+
+layout (push_constant) uniform parameter
+{
+    uint ne;
+    uint ne00; uint ne01; uint ne02; uint ne03;
+    uint nb00; uint nb01; uint nb02; uint nb03;
+    uint ne10; uint nb10;
+    uint ne12; uint nb12;
+    uint ne20; uint nb20;
+    uint ne22; uint nb22;
+    uint ne30; uint ne31; uint ne32; uint ne33;
+    uint nb30; uint nb31; uint nb32; uint nb33;
+} p;
+
+layout (binding = 0) readonly buffer A {A_TYPE data_a[];};
+layout (binding = 1) readonly buffer B {B_TYPE data_b[];};
+layout (binding = 2) readonly buffer C {C_TYPE data_c[];};
+layout (binding = 3) buffer D {D_TYPE data_d[];};
+
+layout(local_size_x = 512, local_size_y = 1, local_size_z = 1) in;
+
+uint get_idx() {
+    return gl_GlobalInvocationID.z * 262144 + gl_GlobalInvocationID.y * 512 + gl_GlobalInvocationID.x;
+}
+
+void main() {
+    const uint idx = get_idx();
+    if (idx >= p.ne) {
+        return;
+    }
+
+    uint i3 = idx / (p.ne30 * p.ne31 * p.ne32);
+    uint rem = idx - i3 * (p.ne30 * p.ne31 * p.ne32);
+    uint i2 = rem / (p.ne30 * p.ne31);
+    rem -= i2 * (p.ne30 * p.ne31);
+    uint i1 = rem / p.ne30;
+    uint i0 = rem - i1 * p.ne30;
+
+    const uint a_idx = i0 * p.nb00 + i1 * p.nb01 + i2 * p.nb02 + i3 * p.nb03;
+    const uint b_idx = (i0 % p.ne10) * p.nb10 + (i2 % p.ne12) * p.nb12;
+    const uint c_idx = (i0 % p.ne20) * p.nb20 + (i2 % p.ne22) * p.nb22;
+    const uint d_idx = i0 * p.nb30 + i1 * p.nb31 + i2 * p.nb32 + i3 * p.nb33;
+
+    data_d[d_idx] = D_TYPE(float(data_a[a_idx]) * float(data_b[b_idx]) + float(data_c[c_idx]));
+}
