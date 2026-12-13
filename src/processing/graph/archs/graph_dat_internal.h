@@ -43,6 +43,8 @@ ggml_tensor *dat_layer_norm(upscaler_context *uctx, ggml_context *ctx, ggml_tens
                             const std::string &name);
 ggml_tensor *dat_to_tokens(ggml_context *ctx, ggml_tensor *image, int width, int height,
                            int channels, int batch);
+ggml_tensor *dat_to_tokens_view(upscaler_context *uctx, ggml_context *ctx, ggml_tensor *image,
+                                int width, int height, int channels, int batch);
 ggml_tensor *dat_to_image(ggml_context *ctx, ggml_tensor *tokens, int width, int height,
                           int channels, int batch);
 ggml_tensor *dat_conv(upscaler_context *uctx, ggml_context *ctx, ggml_tensor *image,

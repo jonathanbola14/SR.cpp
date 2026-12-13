@@ -98,6 +98,23 @@ ggml_tensor *dat_to_tokens(ggml_context *ctx, ggml_tensor *image, int width, int
     return ggml_cont(ctx, ggml_permute(ctx, flattened, 1, 0, 2, 3));
 }
 
+// dat_to_tokens without the contiguizing copy: the permuted view carries
+// the same logical values; only for consumers that read through strides
+// (elementwise sigmoid/mul gates). Reshape/mul_mat consumers must use
+// dat_to_tokens (they require contiguous input). The CPU backend's
+// elementwise ops assert on permuted operands, so the view is Vulkan-only.
+ggml_tensor *dat_to_tokens_view(upscaler_context *uctx, ggml_context *ctx, ggml_tensor *image,
+                                int width, int height, int channels, int batch)
+{
+    ggml_tensor *flattened = ggml_reshape_3d(ctx, image, (int64_t)width * height, channels, batch);
+    ggml_tensor *view = ggml_permute(ctx, flattened, 1, 0, 2, 3);
+    if (uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend))
+    {
+        return ggml_cont(ctx, view);
+    }
+    return view;
+}
+
 ggml_tensor *dat_to_image(ggml_context *ctx, ggml_tensor *tokens, int width, int height,
                           int channels, int batch)
 {

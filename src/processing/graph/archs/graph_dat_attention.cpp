@@ -105,18 +105,20 @@ ggml_tensor *dat_spatial_attention(upscaler_context *uctx, ggml_context *ctx, gg
     const int max_split = std::max(split_height, split_width);
     const int padded_width = (width + max_split - 1) / max_split * max_split;
     const int padded_height = (height + max_split - 1) / max_split * max_split;
-    q = dat_to_image(ctx, q, width, height, channels, batch);
-    k = dat_to_image(ctx, k, width, height, channels, batch);
-    v = dat_to_image(ctx, v, width, height, channels, batch);
+    // tokens -> image -> tokens is the identity when no padding is needed;
+    // skip both layout copies in that case (slices are already tokens).
     if (padded_width != width || padded_height != height)
     {
+        q = dat_to_image(ctx, q, width, height, channels, batch);
+        k = dat_to_image(ctx, k, width, height, channels, batch);
+        v = dat_to_image(ctx, v, width, height, channels, batch);
         q = ggml_pad(ctx, q, padded_width - width, padded_height - height, 0, 0);
         k = ggml_pad(ctx, k, padded_width - width, padded_height - height, 0, 0);
         v = ggml_pad(ctx, v, padded_width - width, padded_height - height, 0, 0);
+        q = dat_to_tokens(ctx, q, padded_width, padded_height, channels, batch);
+        k = dat_to_tokens(ctx, k, padded_width, padded_height, channels, batch);
+        v = dat_to_tokens(ctx, v, padded_width, padded_height, channels, batch);
     }
-    q = dat_to_tokens(ctx, q, padded_width, padded_height, channels, batch);
-    k = dat_to_tokens(ctx, k, padded_width, padded_height, channels, batch);
-    v = dat_to_tokens(ctx, v, padded_width, padded_height, channels, batch);
 
     const int shift_height = shifted ? split_height / 2 : 0;
     const int shift_width = shifted ? split_width / 2 : 0;
@@ -191,7 +193,7 @@ ggml_tensor *dat_spatial_attention(upscaler_context *uctx, ggml_context *ctx, gg
     }
     channel_map = dat_gelu(ctx, channel_map);
     channel_map = dat_conv(uctx, ctx, channel_map, base + ".channel_interaction.4", 0, 0);
-    ggml_tensor *channel_tokens = dat_to_tokens(ctx, channel_map, 1, 1, channels, batch);
+    ggml_tensor *channel_tokens = dat_to_tokens_view(uctx, ctx, channel_map, 1, 1, channels, batch);
 
     ggml_tensor *attention_image = dat_to_image(ctx, attended, width, height, channels, batch);
     ggml_tensor *spatial_map =
@@ -204,8 +206,9 @@ ggml_tensor *dat_spatial_attention(upscaler_context *uctx, ggml_context *ctx, gg
     spatial_map = dat_gelu(ctx, spatial_map);
     spatial_map = dat_conv(uctx, ctx, spatial_map, base + ".spatial_interaction.3", 0, 0);
 
-    ggml_tensor *spatial_tokens = dat_to_tokens(ctx, spatial_map, width, height, 1, batch);
-    ggml_tensor *conv_tokens = dat_to_tokens(ctx, conv, width, height, channels, batch);
+    ggml_tensor *spatial_tokens =
+        dat_to_tokens_view(uctx, ctx, spatial_map, width, height, 1, batch);
+    ggml_tensor *conv_tokens = dat_to_tokens_view(uctx, ctx, conv, width, height, channels, batch);
     ggml_tensor *combined =
         ggml_add(ctx, ggml_mul(ctx, attended, ggml_sigmoid(ctx, channel_tokens)),
                  ggml_mul(ctx, conv_tokens, ggml_sigmoid(ctx, spatial_tokens)));
@@ -297,9 +300,10 @@ ggml_tensor *dat_channel_attention(upscaler_context *uctx, ggml_context *ctx, gg
     spatial_map = dat_gelu(ctx, spatial_map);
     spatial_map = dat_conv(uctx, ctx, spatial_map, base + ".spatial_interaction.3", 0, 0);
 
-    ggml_tensor *channel_tokens = dat_to_tokens(ctx, channel_map, 1, 1, channels, batch);
-    ggml_tensor *spatial_tokens = dat_to_tokens(ctx, spatial_map, width, height, 1, batch);
-    ggml_tensor *conv_tokens = dat_to_tokens(ctx, conv, width, height, channels, batch);
+    ggml_tensor *channel_tokens = dat_to_tokens_view(uctx, ctx, channel_map, 1, 1, channels, batch);
+    ggml_tensor *spatial_tokens =
+        dat_to_tokens_view(uctx, ctx, spatial_map, width, height, 1, batch);
+    ggml_tensor *conv_tokens = dat_to_tokens_view(uctx, ctx, conv, width, height, channels, batch);
     ggml_tensor *combined =
         ggml_add(ctx, ggml_mul(ctx, attended, ggml_sigmoid(ctx, spatial_tokens)),
                  ggml_mul(ctx, conv_tokens, ggml_sigmoid(ctx, channel_tokens)));
