@@ -71,7 +71,7 @@ pip install -e .
 ### Python Usage
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 
 # Context manager (recommended)
@@ -91,18 +91,16 @@ output = ctx.upscale_with_options(input_img, tiling=tiling)
 
 ```
 upscaler-lib/
-├── upscaler/              # Main library
-│   ├── include/           # Public C API headers
-│   ├── src/               # C++ implementation
-│   │   ├── core/          # Context lifecycle, model info, init
-│   │   ├── processing/    # Graph building, image processing
-│   │   ├── device/        # Backend management, device enumeration
-│   │   └── utils/         # Shared utilities
-│   ├── py_upscaler/       # Python bindings
-│   ├── examples/          # C++ examples
-│   └── tests/             # C++ tests
-├── ggml/                  # GGML submodule (built-in)
-├── scripts/               # Utility scripts
+├── include/               # Public C API headers (upscaler.h)
+├── src/                   # C++ implementation
+│   ├── core/              # Context lifecycle, model info, init
+│   ├── processing/        # pipeline/ (execution) + graph/ (graph building, archs/)
+│   └── device/            # Backend management, device enumeration
+├── bindings/python/       # Python package `upscaler` (ctypes + pybind11)
+├── examples/              # C++ examples (+ python/ manual demo)
+├── tests/                 # cpp/ (test_api) and python/ (pytest suites)
+├── ggml/                  # Vendored ggml compute engine (see AGENTS.md)
+├── scripts/               # Utility scripts (model conversion, benchmarks)
 ├── docs/                  # Documentation
 └── build/                 # Build output (ignored)
 ```

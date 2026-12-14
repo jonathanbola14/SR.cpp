@@ -1,6 +1,6 @@
 # Python API Reference
 
-Complete reference for `py_upscaler` Python bindings.
+Complete reference for the `upscaler` Python bindings.
 
 ---
 
@@ -19,7 +19,7 @@ pip install upscaler-lib
 ## Import
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 
@@ -351,7 +351,7 @@ class UpscalerError(Exception):
 
 ### Basic Usage (Recommended)
 ```python
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 
@@ -515,7 +515,7 @@ def progress_callback(progress: float) -> bool:
 ## Error Handling
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 try:
     with upscaler.Context() as ctx:
@@ -594,7 +594,7 @@ cv2.imwrite("output.png", out_bgr)
 """
 Complete upscaler-lib Python example demonstrating all features.
 """
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 import sys
@@ -679,14 +679,14 @@ if __name__ == "__main__":
 
 ## Version Compatibility
 
-| py_upscaler Version | C Library Version | Notes |
+| upscaler Version | C Library Version | Notes |
 |---------------------|-------------------|-------|
 | 0.2.x | 0.2.x | Current stable |
 | 0.1.x | 0.1.x | Legacy, no tiling/async |
 
 Check compatibility:
 ```python
-import py_upscaler as upscaler
+import upscaler
 print(f"Python bindings: {upscaler.__version__}")
 print(f"C library: {upscaler.version()}")
 ```

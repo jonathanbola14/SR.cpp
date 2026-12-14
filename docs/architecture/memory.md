@@ -250,7 +250,7 @@ print(f"Model weights: {total_size / 1024**2:.1f} MB")
 ### Runtime Memory
 ```python
 def estimate_memory(model_path, input_shape, scale, tile_size=None):
-    import py_upscaler as upscaler
+    import upscaler
     
     with upscaler.Context() as ctx:
         ctx.load_model(model_path)
@@ -425,14 +425,14 @@ def find_optimal_tile_size(ctx, max_memory_mb=6000):
 ### Valgrind (CPU Backend)
 ```bash
 valgrind --leak-check=full --show-leak-kinds=all \
-    ./upscaler/examples/upscaler-minimal model.gguf input.ppm
+    ./build/examples/upscaler-minimal model.gguf input.ppm
 ```
 
 ### AddressSanitizer
 ```bash
 cmake .. -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer"
 ninja
-./upscaler/examples/upscaler-minimal model.gguf input.ppm
+./build/examples/upscaler-minimal model.gguf input.ppm
 ```
 
 ### GPU Memory Tools

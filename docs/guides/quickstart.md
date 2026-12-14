@@ -9,11 +9,8 @@ Get up and running with upscaler-lib in 5 minutes.
 You need a GGUF model file (`.gguf`). For testing, generate a simple test model:
 
 ```bash
-# From repo root
-cd build
-./upscaler/examples/create_test_model test_model.gguf
-# Or from source:
-python3 scripts/create_test_model.py test_model.gguf
+# From repo root (after building):
+./build/examples/create_test_model build/test_model.gguf
 ```
 
 **For production**, download models from:
@@ -48,7 +45,7 @@ Image.fromarray((img * 255).astype(np.uint8)).save('input.png')
 
 ```python
 # quickstart.py
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 
@@ -145,7 +142,7 @@ int main(int argc, char **argv) {
 Build and run:
 ```bash
 # From build directory
-./upscaler/examples/upscaler-minimal test_model.gguf input.ppm output.ppm
+./build/examples/upscaler-minimal test_model.gguf input.ppm output.ppm
 ```
 
 ### C (Direct API)
@@ -225,7 +222,7 @@ Saved to output.png
 ```bash
 pip install -e . --verbose
 # Or set PYTHONPATH
-PYTHONPATH=build/upscaler/py_upscaler python3 your_script.py
+PYTHONPATH=bindings/python python3 your_script.py
 ```
 
 ---
@@ -235,7 +232,7 @@ PYTHONPATH=build/upscaler/py_upscaler python3 your_script.py
 For quick testing:
 ```bash
 python3 -c "
-import py_upscaler as up
+import upscaler as up
 import numpy as np
 from PIL import Image
 img = np.array(Image.open('input.png')).astype(np.float32)/255

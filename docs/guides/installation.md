@@ -134,7 +134,7 @@ pip install upscaler-lib
 
 ### Verify Installation
 ```python
-import py_upscaler as upscaler
+import upscaler
 print(upscaler.version())
 print(upscaler.__backend__)  # Should show "pybind11" or "ctypes"
 
@@ -151,13 +151,13 @@ If you need to build Python bindings separately:
 
 ```bash
 cd build
-cmake ../upscaler -DBUILD_PYTHON=ON -DUPSCALER_VULKAN=ON
-cmake --build . --target py_upscaler -j$(nproc)
+cmake .. -DBUILD_PYTHON=ON -DUPSCALER_VULKAN=ON
+cmake --build . -j$(nproc)
 
-# The module will be at: build/upscaler/py_upscaler/_upscaler*.so
-# Copy or symlink to test:
-cd ../..
-PYTHONPATH=build/upscaler/py_upscaler python3 -c "import py_upscaler; print(py_upscaler.version())"
+# The _upscaler module is written into the source tree at
+# bindings/python/upscaler/pybind11/_upscaler*.so (gitignored):
+cd ..
+PYTHONPATH=bindings/python python3 -c "import upscaler; print(upscaler.version())"
 ```
 
 ---
@@ -197,7 +197,7 @@ nvcc --version
 ### Python Module Not Found After Build
 ```bash
 # Ensure shared library was built
-ls -la build/upscaler/libupscaler.so*
+ls -la build/libupscaler.so*
 
 # Install in development mode
 pip install -e . --verbose
@@ -224,7 +224,7 @@ RUN mkdir build && cd build && \
     cmake --build . -j$(nproc) && \
     cd .. && pip install -e .
 
-CMD ["python3", "-c", "import py_upscaler; print(py_upscaler.version())"]
+CMD ["python3", "-c", "import upscaler; print(upscaler.version())"]
 ```
 
 ---

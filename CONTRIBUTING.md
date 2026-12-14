@@ -25,11 +25,11 @@ cmake --build . -j$(nproc)
 
 ```bash
 # Format C++ code
-clang-format -i upscaler/include/*.h upscaler/src/**/*.cpp
+clang-format -i include/*.h src/**/*.cpp
 
 # Format Python code
-black upscaler/py_upscaler/
-mypy upscaler/py_upscaler/
+black bindings/python/upscaler/
+mypy bindings/python/upscaler/
 ```
 
 ## Running Tests
@@ -37,11 +37,11 @@ mypy upscaler/py_upscaler/
 ```bash
 # C++ tests
 cd build
-./upscaler/tests/test_api
+./tests/cpp/test_api
 
 # Python tests
 cd ..
-python3 -m upscaler.py_upscaler.test_upscaler
+pytest tests/python/test_upscaler.py
 ```
 
 ## Pull Request Process
@@ -73,23 +73,21 @@ python3 -m upscaler.py_upscaler.test_upscaler
 ## Project Structure
 
 ```
-upscaler/
-├── include/           # Public C API headers
-├── src/
-│   ├── core/          # Context lifecycle, model info, init
-│   ├── processing/    # Graph building, image processing
-│   ├── device/        # Backend management, device enumeration
-│   └── utils/         # Shared utilities
-├── py_upscaler/       # Python bindings
-├── examples/          # C++ examples
-└── tests/             # C++ tests
+include/                # Public C API headers
+src/                    # C++ implementation (core/, processing/, device/)
+bindings/python/        # Python package `upscaler` (ctypes + pybind11)
+examples/               # C++ examples
+tests/                  # Tests (cpp/ and python/)
+ggml/                   # Vendored ggml
+scripts/                # Utility scripts
+docs/                   # Documentation
 ```
 
 ## Adding New Backends
 
 1. Add backend detection in `src/device/backend_manager.cpp`
 2. Update `upscaler_backend_type` enum in `include/upscaler.h`
-3. Add CMake options in `upscaler/CMakeLists.txt`
+3. Add CMake options in the root `CMakeLists.txt` (before `add_subdirectory(ggml)`)
 4. Add backend to auto-detection priority list
 5. Test on target hardware
 

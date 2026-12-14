@@ -1,0 +1,87 @@
+#version 450
+
+#include "types.glsl"
+
+layout (push_constant) uniform parameter
+{
+    uint IW;
+    uint IH;
+    uint IC;
+    uint N;
+    uint OW;
+    uint OH;
+    uint OC;
+    uint KW;
+    uint KH;
+    int pad;
+    uint in_h;
+    uint in_c;
+    uint in_n;
+    uint w_kh;
+    uint w_ic;
+    uint w_oc;
+    uint out_c;
+    uint out_n;
+} p;
+
+layout (binding = 0) readonly buffer A {A_TYPE knl_data[];};
+layout (binding = 1) readonly buffer B {B_TYPE src_data[];};
+layout (binding = 2) writeonly buffer D {D_TYPE dst_data[];};
+
+// Each thread computes 4 consecutive output pixels x 2 output channels,
+// mirroring the CPU kernel's register blocking: input values are reused
+// across both output channels and weights across all 4 pixels.
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+void main() {
+    const uint x0 = gl_GlobalInvocationID.x * 4u;
+    const uint row = gl_GlobalInvocationID.y;
+    if (row >= p.OH * p.N || x0 >= p.OW) {
+        return;
+    }
+    const uint y = row % p.OH;
+    const uint n = row / p.OH;
+    const uint oc0 = gl_GlobalInvocationID.z * 2u;
+
+    float acc0[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    float acc1[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    const bool has_oc1 = oc0 + 1u < p.OC;
+
+    for (uint ic = 0; ic < p.IC; ++ic) {
+        const uint in_plane = n * p.in_n + ic * p.in_c;
+        const uint w_ic_base = ic * p.w_ic;
+        for (uint ky = 0; ky < p.KH; ++ky) {
+            const int iy = int(y) + int(ky) - p.pad;
+            if (iy < 0 || iy >= int(p.IH)) {
+                continue;
+            }
+            const uint in_row = in_plane + uint(iy) * p.in_h;
+            for (uint kx = 0; kx < p.KW; ++kx) {
+                const int ix0 = int(x0) + int(kx) - p.pad;
+                float v[4];
+                for (uint px = 0; px < 4u; ++px) {
+                    const int ix = ix0 + int(px);
+                    v[px] = (ix >= 0 && ix < int(p.IW)) ? float(src_data[in_row + uint(ix)]) : 0.0;
+                }
+                const uint w_idx = w_ic_base + ky * p.w_kh + kx;
+                const float w0 = float(knl_data[w_idx + oc0 * p.w_oc]);
+                const float w1 = has_oc1 ? float(knl_data[w_idx + (oc0 + 1u) * p.w_oc]) : 0.0;
+                for (uint px = 0; px < 4u; ++px) {
+                    acc0[px] = fma(v[px], w0, acc0[px]);
+                    acc1[px] = fma(v[px], w1, acc1[px]);
+                }
+            }
+        }
+    }
+
+    const uint out_base = n * p.out_n + y * p.OW;
+    for (uint px = 0; px < 4u; ++px) {
+        if (x0 + px >= p.OW) {
+            break;
+        }
+        dst_data[out_base + oc0 * p.out_c + x0 + px] = D_TYPE(acc0[px]);
+        if (has_oc1) {
+            dst_data[out_base + (oc0 + 1u) * p.out_c + x0 + px] = D_TYPE(acc1[px]);
+        }
+    }
+}

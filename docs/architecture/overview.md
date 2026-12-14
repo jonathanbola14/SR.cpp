@@ -12,20 +12,20 @@ High-level design and component architecture of upscaler-lib.
 ├─────────────────────────────────────────────────────────────────┤
   C API          │  C++ API           │  Python API (pybind11/ctypes)
   ──────────────────────────────────────────────────────────────
-  upscaler.h     │  upscaler.h (C++)  │  py_upscaler/__init__.py
-                 │                    │  py_upscaler/upscaler_pybind.cpp
-                 │                    │  py_upscaler/upscaler_ctypes.py
+  upscaler.h     │  upscaler.h (C++)  │  upscaler/__init__.py
+                 │                    │  upscaler/ctypes_bindings/
+                 │                    │  upscaler/pybind11/ (_upscaler)
 ├─────────────────────────────────────────────────────────────────┤
                         Core Library (libupscaler)
 ├─────────────────────────────────────────────────────────────────┤
-  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────┐
-  │    Core      │ │ Processing   │ │   Device     │ │  Utils   │
-  │  ──────────  │ │  ──────────  │ │  ──────────  │ │ ───────  │
-  │ • Context    │ │ • Graph      │ │ • Backend    │ │ • Log    │
-  │ • Model      │ │ • Processor  │ │ • Device     │ │ • Thread │
-  │ • Init       │ │ • Tiling     │ │   Manager    │ │ • Error  │
-  │ • Info       │ │ • Async      │ │ • Vulkan     │ │ • Memory │
-  └──────────────┘ └──────────────┘ └──────────────┘ └──────────┘
+  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐
+  │    Core      │ │ Processing   │ │   Device     │
+  │  ──────────  │ │  ──────────  │ │  ──────────  │
+  │ • Context    │ │ • Graph      │ │ • Backend    │
+  │ • Model      │ │ • Process API│ │ • Device     │
+  │ • Init       │ │ • Tiling     │ │   Manager    │
+  │ • Info       │ │ • Async      │ │              │
+  └──────────────┘ └──────────────┘ └──────────────┘
 ├─────────────────────────────────────────────────────────────────┤
                         GGML Compute Engine
 ├─────────────────────────────────────────────────────────────────┤
@@ -78,7 +78,7 @@ File/Buffer → GGUF Parser → Metadata Validation
     → Tensor Loading → Architecture Detection → Graph Builder Selection
 ```
 
-### 3. Graph Building (`processing/graph.cpp`)
+### 3. Graph Building (`processing/graph/graph_dispatch.cpp` + `processing/graph/archs/`)
 
 Translates model to GGML compute graph:
 - Architecture-specific graph builders
@@ -93,7 +93,7 @@ Translates model to GGML compute graph:
 - SwinIR: Transformer blocks + upsampling
 - Custom: Generic sequential layers
 
-### 4. Processor (`processing/processor.cpp`)
+### 4. Processor (`processing/pipeline/process_api.cpp`)
 
 Executes compute graph:
 - Synchronous execution
@@ -102,7 +102,7 @@ Executes compute graph:
 - Progress callback integration
 - Memory buffer management
 
-### 5. Tiling System (`processing/tiling.cpp`)
+### 5. Tiling System (`processing/pipeline/tiling.cpp`)
 
 Handles large image processing:
 - Image splitting into overlapping tiles
@@ -112,46 +112,26 @@ Handles large image processing:
 
 ---
 
-## Backend Architecture (`device/`)
+## Backend Architecture (`src/device/`)
 
-### Backend Interface
-```cpp
-class Backend {
-public:
-    virtual bool init(int device_id) = 0;
-    virtual void shutdown() = 0;
-    virtual bool build_graph(const Model& model) = 0;
-    virtual bool execute(const Tensor& input, Tensor& output) = 0;
-    virtual bool execute_async(const Tensor& input, Tensor& output) = 0;
-    virtual void wait() = 0;
-    virtual void cancel() = 0;
-    virtual DeviceInfo get_device_info(int device_id) = 0;
-    virtual std::vector<DeviceInfo> enumerate_devices() = 0;
-};
-```
+There is no `Backend` interface hierarchy in upscaler-lib: compute backends
+are ggml backends (vendored in `ggml/`), and `src/device/backend_manager.cpp`
+only selects and configures one (`upscaler_load_backends()` →
+`ggml_backend_load_all()`; `upscaler_init_backend(type, device_id)` maps the
+public `upscaler_backend_type` to a ggml backend name and initializes it).
+Device enumeration lives in `src/device/device_manager.cpp`. Full detail:
+[backends.md](backends.md).
 
-### Backend Implementations
+| `upscaler_backend_type` | ggml backend | Implementation (vendored) |
+|-------------------------|--------------|---------------------------|
+| `UPSCALER_BACKEND_CPU` | `CPU` | `ggml/src/ggml-cpu/` |
+| `UPSCALER_BACKEND_CUDA` | `CUDA` | `ggml/src/ggml-cuda/` |
+| `UPSCALER_BACKEND_VULKAN` | `Vulkan` | `ggml/src/ggml-vulkan/` |
+| `UPSCALER_BACKEND_METAL` | `Metal` | `ggml/src/ggml-metal/` |
+| `UPSCALER_BACKEND_OPENCL` | `OpenCL` | `ggml/src/ggml-opencl/` |
+| `UPSCALER_BACKEND_SYCL` | `SYCL` | `ggml/src/ggml-sycl/` |
 
-| Backend | Directory | Key Files |
-|---------|-----------|-----------|
-| Vulkan | `device/vulkan/` | `vulkan_backend.cpp`, `vulkan_kernels.comp` |
-| CUDA | `device/cuda/` | `cuda_backend.cpp`, `cuda_kernels.cu` |
-| Metal | `device/metal/` | `metal_backend.mm`, `metal_kernels.metal` |
-| CPU | `device/cpu/` | `cpu_backend.cpp`, `cpu_kernels.cpp` |
-| OpenCL | `device/opencl/` | `opencl_backend.cpp`, `kernels.cl` |
-| SYCL | `device/sycl/` | `sycl_backend.cpp`, `kernels.hpp` |
-
-### Backend Registration
-```cpp
-// device/backend_registry.cpp
-#define REGISTER_BACKEND(type, class) \
-    static BackendRegistrar registrar_##class(type, []() { return new class(); });
-
-REGISTER_BACKEND(UPSCALER_BACKEND_VULKAN, VulkanBackend);
-REGISTER_BACKEND(UPSCALER_BACKEND_CUDA, CudaBackend);
-REGISTER_BACKEND(UPSCALER_BACKEND_METAL, MetalBackend);
-REGISTER_BACKEND(UPSCALER_BACKEND_CPU, CpuBackend);
-```
+`UPSCALER_BACKEND_AUTO` tries CUDA → Vulkan → Metal → OpenCL → SYCL → CPU.
 
 ---
 
@@ -332,7 +312,7 @@ upscaler/CMakeLists.txt
 | `upscaler_static` | Static lib | Core library |
 | `upscaler_shared` | Shared lib | Core library (for Python) |
 | `upscaler::upscaler` | Alias | CMake interface target |
-| `py_upscaler` | Module | Python extension |
+| `_upscaler` | Module | Python extension (package `upscaler`, `bindings/python/`) |
 | `test_api` | Executable | C++ tests |
 | `upscaler-minimal` | Executable | C example |
 | `create_test_model` | Executable | Model generator |
@@ -341,11 +321,14 @@ upscaler/CMakeLists.txt
 
 ## Extensibility Points
 
-1. **New Backend**: Implement `Backend` interface, register
-2. **New Architecture**: Add graph builder, register in factory
-3. **New Model Format**: Add loader in `core/model.cpp`
+1. **New Backend**: Add it in ggml (vendored), then map it in
+   `src/device/backend_manager.cpp` — see [backends.md](backends.md)
+2. **New Architecture**: Add graph builder under
+   `src/processing/graph/archs/` and register in both dispatch switches in
+   `src/processing/graph/graph_dispatch.cpp` (checklist in `AGENTS.md`)
+3. **New Model Format**: Add detection in `src/core/model_info.cpp`
 4. **New Pre/Post Process**: Add nodes to graph builder
-5. **New Python Feature**: Extend `upscaler_pybind.cpp`
+5. **New Python Feature**: Extend `bindings/python/upscaler/` (both bindings)
 
 ---
 

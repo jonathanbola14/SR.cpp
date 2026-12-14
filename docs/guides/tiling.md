@@ -20,7 +20,7 @@ Tiling solves this by:
 
 ### Python
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 tiling = upscaler.TilingConfig(
     tile_width=512,      # Tile width in pixels
@@ -142,7 +142,7 @@ tiling = upscaler.TilingConfig(
 
 ### Python - Large Image Processing
 ```python
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 import math

@@ -102,14 +102,14 @@ int main(int argc, char** argv) {
 
 ```bash
 # From build directory (after cmake with -DBUILD_EXAMPLES=ON)
-./upscaler/examples/upscaler-minimal model.gguf input.ppm output.ppm
+./build/examples/upscaler-minimal model.gguf input.ppm output.ppm
 # Note: The C++ example uses the same binary as C minimal
 
 # Or compile standalone:
-g++ -std=c++17 -O2 -I/path/to/upscaler/include \
+g++ -std=c++17 -O2 -I/path/to/upscaler-lib/include \
     cpp_raii.cpp -o cpp_raii \
-    -L/path/to/upscaler/build/upscaler -lupscaler \
-    -Wl,-rpath,/path/to/upscaler/build/upscaler
+    -L/path/to/upscaler-lib/build -lupscaler \
+    -Wl,-rpath,/path/to/upscaler-lib/build
 ```
 
 ---

@@ -18,7 +18,7 @@ Non-blocking upscaling operations with progress monitoring and cancellation.
 ### Basic Async Usage
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 
@@ -45,7 +45,7 @@ with upscaler.Context() as ctx:
 ### Async with Options (Tiling, Progress)
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 
 img = np.random.rand(2048, 2048, 3).astype(np.float32)  # Large image
@@ -74,7 +74,7 @@ with upscaler.Context() as ctx:
 ### Async with Cancellation
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 import threading
 import time
 
@@ -322,7 +322,7 @@ int main() {
 ### Pipeline: Load → Process → Save (Parallel)
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 from concurrent.futures import ThreadPoolExecutor
@@ -382,7 +382,7 @@ pipeline.process_batch(image_paths, "output_frames")
 ```python
 import tkinter as tk
 from tkinter import ttk
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 import threading
@@ -487,7 +487,7 @@ if __name__ == "__main__":
 ## Error Handling in Async
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 with upscaler.Context() as ctx:
     ctx.load_model("model.gguf")

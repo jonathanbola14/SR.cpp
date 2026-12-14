@@ -8,7 +8,7 @@ Advanced usage patterns: tiling, async, progress callbacks, batch processing.
 
 ```python
 # tiling_example.py
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 
@@ -89,7 +89,7 @@ tile = calculate_optimal_tile_size(8192, scale=4)  # ~1024
 
 ```python
 # async_example.py
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 import threading
@@ -189,7 +189,7 @@ except upscaler.UpscalerError as e:
 
 ```python
 # progress_detailed.py
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 import time
 
@@ -240,7 +240,7 @@ print()  # Newline
 
 ```python
 # batch_example.py
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 from concurrent.futures import ThreadPoolExecutor
@@ -319,7 +319,7 @@ batch_upscale(
 
 ```python
 # dtype_optimization.py
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 import time
@@ -399,7 +399,7 @@ def memory_usage_demo():
 # gui_example.py
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 import threading
@@ -561,7 +561,7 @@ if __name__ == "__main__":
 
 ```python
 # video_frames.py
-import py_upscaler as upscaler
+import upscaler
 import cv2
 import numpy as np
 from pathlib import Path

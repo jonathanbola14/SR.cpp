@@ -31,7 +31,12 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     if (tile_w == 0 || tile_h == 0)
     {
         upscaler_tiling_config auto_tiling = {};
-        int suggest_res = upscaler_suggest_tiling(ctx, W, H, options, &auto_tiling);
+        // Account for the effective graph batch (tile batching or N frames)
+        // so auto tiles are sized for the graphs actually built below.
+        int suggest_batch =
+            (options->tiling && options->tiling->batch_size > 1) ? options->tiling->batch_size : N;
+        int suggest_res =
+            upscaler_suggest_tiling_ex(ctx, W, H, options, &auto_tiling, suggest_batch);
         if (suggest_res != UPSCALER_SUCCESS)
         {
             return suggest_res;
@@ -65,9 +70,21 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     int out_W = W * scale;
     int out_C = ctx->output_channels;
 
-    // Calculate tile grid
-    int tiles_x = 1 + (W - 1) / (tile_w - overlap);
-    int tiles_y = 1 + (H - 1) / (tile_h - overlap);
+    // Calculate tile grid by coverage: smallest n with (n-1)*step + tile >= dim.
+    // The old 1 + (dim-1)/step spawned phantom sliver tiles (e.g. a 16px row
+    // after a tile that already covered the image), which produced up to 6
+    // distinct tile sizes and blew the unique_sizes[4] cap. Coverage-based
+    // counting guarantees at most 2 distinct sizes per dimension (full tiles
+    // plus possibly a smaller last one), i.e. <= 4 graphs for any tiling.
+    auto covered_tiles = [](int dim, int tile, int ov) -> int
+    {
+        if (dim <= tile)
+            return 1;
+        int step = tile - ov;
+        return 1 + (dim - tile + step - 1) / step;
+    };
+    int tiles_x = covered_tiles(W, tile_w, overlap);
+    int tiles_y = covered_tiles(H, tile_h, overlap);
     size_t total_tiles = (size_t)tiles_x * tiles_y;
 
     const float *float_input = (const float *)input;
@@ -95,7 +112,8 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
                                      : sizeof(uint8_t);
     size_t model_output_size = (size_t)N * tile_w * tile_h * out_C * scale * scale * sizeof(float);
 
-    // Pipeline depth: from tiling config (if provided), else env var, else default K=2
+    // Pipeline depth: explicit config > env var > auto-suggested > default K=2
+    // (auto_pipeline_depth used to be computed above but never applied here).
     int pipeline_depth = 2;
     if (options->tiling && options->tiling->pipeline_depth > 0)
     {
@@ -104,11 +122,14 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     else
     {
         const char *env_depth = getenv("UPSCALER_PIPELINE_DEPTH");
-        if (env_depth)
+        int d = env_depth ? atoi(env_depth) : 0;
+        if (d >= 1 && d <= 4)
         {
-            int d = atoi(env_depth);
-            if (d >= 1 && d <= 4)
-                pipeline_depth = d;
+            pipeline_depth = d;
+        }
+        else if (auto_pipeline_depth > 0)
+        {
+            pipeline_depth = auto_pipeline_depth;
         }
     }
     if (pipeline_depth > (int)total_tiles)
@@ -388,12 +409,24 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
                 !slots[slot_idx].output_ready)
             {
                 int src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h;
-                upscaler_prepare_tile(&tile_geom, submit_idx, tile_input, &src_x, &src_y, &src_w, &src_h, &dst_x, &dst_y,
-                             &dst_w, &dst_h);
+                upscaler_prepare_tile(&tile_geom, submit_idx, tile_input, &src_x, &src_y, &src_w,
+                                      &src_h, &dst_x, &dst_y, &dst_w, &dst_h);
 
-                int graph_idx = upscaler_find_tile_graph_idx(tile_graphs, num_unique_sizes, src_w, src_h);
+                int graph_idx =
+                    upscaler_find_tile_graph_idx(tile_graphs, num_unique_sizes, src_w, src_h);
                 if (graph_idx < 0)
                 {
+                    if (getenv("UPSCALER_TILING_DEBUG"))
+                    {
+                        fprintf(stderr, "[tiling-debug] no graph tile=%d size=%dx%d unique=%d\n",
+                                submit_idx, src_w, src_h, num_unique_sizes);
+                        for (int i = 0; i < num_unique_sizes; i++)
+                            fprintf(stderr,
+                                    "[tiling-debug]  i=%d unique=%dx%d graph=%p src=%dx%d\n", i,
+                                    unique_sizes[i].w, unique_sizes[i].h, (void *)tile_graphs[i],
+                                    tile_graphs[i] ? tile_graphs[i]->src_w : -1,
+                                    tile_graphs[i] ? tile_graphs[i]->src_h : -1);
+                    }
                     result = UPSCALER_ERROR_GRAPH_BUILD_FAILED;
                     break;
                 }

@@ -14,42 +14,53 @@ cmake --build . -j$(nproc)
 - **`BUILD_PYTHON` fails soft**: if pybind11 is missing, CMake prints a warning, sets
   `BUILD_PYTHON=OFF` and the build still succeeds — you silently get no `_upscaler` module.
   Check the configure log if pybind11 tests are expected to run.
+- CMake picks `Python3` from PATH by default; to build the pybind11 module for the repo
+  `.venv`, pass `-DPython3_EXECUTABLE=$PWD/.venv/bin/python` — otherwise you get a module
+  for the system interpreter that the venv's pytest cannot import.
 - Setup for dev tools: `pip install -e ".[dev]"` (pytest, black, mypy, pytest-cov).
 
 ## Test
 
 ```bash
-# C++ — run from build/
-./upscaler/tests/test_api
-# ctest ONLY works inside build/upscaler (enable_testing() lives in upscaler/CMakeLists.txt;
-# the top-level build/ has no CTestTestfile) — "ctest" from build/ finds 0 tests:
-(cd build/upscaler && ctest --output-on-failure)
+# C++ — enable_testing() is at the root, so ctest works directly in build/
+./tests/cpp/test_api
+ctest --output-on-failure
 
-# Python — from repo root. No pip install needed: the test file inserts the repo root
-# into sys.path, and the ctypes loader finds build/upscaler/libupscaler.so.
-pytest                                        # pyproject testpaths = upscaler/py_upscaler
-pytest upscaler/py_upscaler/test_upscaler.py -k realplksr -v   # single test
+# Python — from repo root. No pip install needed: pyproject's pytest `pythonpath`
+# puts bindings/python on sys.path, and the ctypes loader finds build/libupscaler.so.
+pytest                                        # pyproject testpaths = tests/python
+pytest tests/python/test_upscaler.py -k realplksr -v   # single test
 ```
 
 Test quirks:
 
-- `python3 -m upscaler.py_upscaler.test_upscaler` does **not** run tests (no `__main__`
-  block) — CONTRIBUTING.md and docs/guides/testing.md still claim it does; use pytest.
+- Use `pytest` — there is no `__main__` entry point for the test modules.
 - Tests **skip** unless `build/test_model.gguf` exists:
-  `./build/upscaler/examples/create_test_model build/test_model.gguf`
-  (the example takes an output *path*, no flags; `scripts/create_test_model.py` is the
-  pure-Python alternative).
+  `./build/examples/create_test_model build/test_model.gguf`
+  (the example takes an output *path*, no flags; it is the only test-model generator —
+  the former `scripts/create_test_model.py` duplicate was removed).
 - Tests use `BackendType.AUTO`, so they may run on Vulkan. They write `test_output_*.ppm`
   into the CWD (gitignored).
 - Models (`*.gguf`, `*.pth`) are gitignored — never expect them in a fresh clone.
 
 ## Key architecture
 
-- **ggml is a vendored subdirectory** (`add_subdirectory(ggml)`), not a submodule.
+- **ggml is vendored as tracked files** (`add_subdirectory(ggml)`), not a submodule.
   The root `CMakeLists.txt` defines `GGML_MAX_NAME=256` *before* adding it — tensor names
-  ≥ 64 chars (DAT, RealPLKSR) depend on this; don't remove or move it.
+  ≥ 64 chars (DAT, RealPLKSR) depend on this; don't remove or move it. Backend options
+  (`UPSCALER_VULKAN`, …) are likewise set in the root CMakeLists **before**
+  `add_subdirectory(ggml)` so ggml actually sees them.
+  - Provenance: upstream ggml at `da8e2a54` ("ci : upload API/ABI reports as
+    artifacts (#1666)"), minus a pruned path set — `examples/`, `docs/`, `ci/`,
+    `scripts/`, `tests/`, `AUTHORS`, `CONTRIBUTING.md`, `LICENSE`, `.gitignore`,
+    `.gitmodules` deleted (892 files), **no code modifications** (former local
+    commit `4d77ca2c`). The tree was previously committed as a bare gitlink with no
+    `.gitmodules`, so fresh clones got an empty `ggml/`; it is now real files.
+  - To update: fetch upstream at the new rev, delete the same path set, replace
+    `ggml/` wholesale, keep the `GGML_MAX_NAME` ordering. Do not re-add a nested
+    `.git` repo or gitlink.
 - Targets: `upscaler_static`, `upscaler_shared`; alias `upscaler::upscaler` → **static**.
-  Python ctypes bindings need `upscaler_shared` (`build/upscaler/libupscaler.so`).
+  Python ctypes bindings need `upscaler_shared` (`build/libupscaler.so`).
 - **Model architecture is detected only from GGUF metadata** (`general.architecture`);
   tensor-name inference was removed. `upscaler.scale_factor` is mandatory (any `> 0`,
   including 1x — it is *not* validated per architecture).
@@ -90,15 +101,33 @@ Test quirks:
   Applied to CPU backends at creation (`upscaler_apply_num_threads_to_backend`) and pushed to live
   backends via a registry (unregistered in `upscaler_free()` before `ggml_backend_free`); the setter
   is a plain int write in ggml, so call it between processing calls, not concurrently with compute.
-  SRVGG's bias+PReLU is one fused custom op on CPU/F32 (`apply_prelu` in `graph_common.cpp`), falling
-  back to the relu/sub/mul/add decomposition on other backends. 1x1/3x3/5x5/7x7
+  SRVGG's bias+PReLU is one fused custom op on CPU/F32 (`apply_prelu` in `weight_tensors.cpp`), falling
+  back to the relu/sub/mul/add decomposition on other backends. Odd square kernels 1x1..11x11
   stride-1 convs across builders are likewise a direct register-blocked custom op
   (`apply_conv2d_direct(..., pad)` in `conv2d_direct.cpp`, `ggml_custom_4d`) on CPU/F32 contiguous when `pad == K/2`
-  — every other case (other backends, other kernels/pads, depthwise) falls back to the exact
-  `ggml_conv_2d` call with the site's own pad; `graph_common.cpp` is compiled `-O3` per-file
-  (see `upscaler/CMakeLists.txt`) so the kernel stays fast even in Debug builds.
-- Known limitation: `process_tiled()` pre-builds at most 4 distinct tile sizes (`unique_sizes[4]`);
-  image/tile geometries producing more distinct tile sizes fail with `GRAPH_BUILD_FAILED`.
+  — the AVX2 path has no scalar pad-edge path (masked edge tiles), uses tile-major
+  `(row, tile-x, OC-block)` work flattening (OC-major rows for small-IC first layers), and on
+  Vulkan/F32-contiguous instead emits a single `GGML_OP_CONV_2D` via `ggml_conv_2d_direct()` →
+  ggml-vulkan's implicit-GEMM `conv2d_mm` (vendored `conv2d_direct.comp` direct shader is opt-in
+  via `GGML_VK_CONV2D_DIRECT=1`, measured ~10x slower); every other case (other backends,
+  other kernels/pads, depthwise) falls back to the exact `ggml_conv_2d` call with the site's own pad;
+  `weight_tensors.cpp`/`conv2d_direct.cpp` are compiled `-O3` per-file
+  (see root `CMakeLists.txt`) so the kernel stays fast even in Debug builds. Backend selection
+  prefix-matches device names ("Vulkan0") in `backend_manager.cpp` (`ggml_backend_init_by_name`
+  needs an exact match and never resolved "Vulkan"); the tile-graph cache synchronizes the
+  backend before evicting an entry (`tile_graph.cpp`) — without it, changing `batch_size`
+  between tiled calls on one context segfaulted on Vulkan from buffers freed under pending
+  submissions.
+- Tile grids are counted by coverage (`(n-1)*step + tile >= dim`) in both `process_tiled()` and
+  `upscaler_suggest_tiling()`, so any geometry yields at most 2 distinct tile sizes per dimension
+  (full + last) and at most 4 graphs (`unique_sizes[4]`). The earlier `1+(dim-1)/step` formula
+  spawned phantom sliver tiles (e.g. a 16px row) and >4 sizes → `GRAPH_BUILD_FAILED`.
+- Auto-tiling (`tiling.cpp`): memory is probed at the effective graph batch (tile `batch_size`
+  or `N`), budgeted gross (75% of free device memory) with a per-graph weight upload accounted
+  for each distinct graph in the balanced grid (exact sum, shrink-to-fit loop); a linear
+  `fixed + per_px*area` model from two small probes bounds the search (no full-image probe when
+  it clearly cannot fit; strips can use tiles longer than the short side). Suggested
+  `pipeline_depth` is wired through `process_tiled()` (explicit > env > auto > 2).
 
 ## Supported model architectures
 
@@ -125,26 +154,33 @@ Scale factors above are the *documented* ones; the loader only requires `> 0`.
 
 | Area | Location |
 |------|----------|
-| C API | `upscaler/include/upscaler.h` |
-| C++ impl | `upscaler/src/` (core/, processing/, device/, utils/) |
-| Graph builders | `upscaler/src/processing/graph_archs/*.cpp` + `graph_common.cpp` |
-| Python bindings (ctypes) | `upscaler/py_upscaler/ctypes_bindings/` |
-| Python bindings (pybind11) | `upscaler/py_upscaler/pybind11/` (include/, src/) |
-| Python package entry | `upscaler/py_upscaler/__init__.py` (unified API) |
-| Tests | `upscaler/tests/` (C++), `upscaler/py_upscaler/test_upscaler.py` |
-| Examples | `upscaler/examples/` (create_test_model, create_test_image, upscaler-minimal) |
+| C API | `include/upscaler.h` (only installed header; `src/upscaler_internal.h` is private) |
+| C++ impl | `src/` (core/, processing/, device/ — no `utils/`; `common_utils.cpp` lives in `src/core/`) |
+| Graph builders | `src/processing/graph/archs/*.cpp` + `graph/graph_dispatch.cpp` (dispatch), `graph/weight_tensors.cpp` + `graph/weight_loading.cpp` |
+| Processing pipeline | `src/processing/pipeline/` (process api sync/async, tiled + `tile_stitch.cpp`, async/tiling/convert/diagnostics; layout rule: execution in `pipeline/`, graph construction in `graph/`, each subdir owns its private header) |
+| Python bindings (ctypes) | `bindings/python/upscaler/ctypes_bindings/` |
+| Python bindings (pybind11) | `bindings/python/upscaler/pybind11/` (include/, src/) |
+| Python package entry | `bindings/python/upscaler/__init__.py` (unified API; import name is `upscaler`) |
+| Tests | `tests/cpp/` (C++), `tests/python/` (pytest: `test_upscaler.py`, `test_perf_items.py`) |
+| Examples | `examples/` (create_test_model, create_test_image, upscaler-minimal; `examples/python/` manual demo) |
 | Model converter | `scripts/convert_model.py` |
 | Docs | `docs/` (guides, API reference, architecture, examples) |
 
 ## Python bindings
 
-- `upscaler/py_upscaler/__init__.py` is the unified entry; `UPSCALER_BINDING=ctypes`
-  (default) or `pybind11`, falling back to ctypes when the compiled module is absent.
+- `bindings/python/upscaler/__init__.py` is the unified entry (package name `upscaler`);
+  `UPSCALER_BINDING=ctypes` (default) or `pybind11`, falling back to ctypes when the
+  compiled module is absent. The former `upscaler.py_upscaler` / top-level `py_upscaler`
+  dual identity (and its `upscaler/__init__.py` shim) was removed — there is one name.
 - `ctypes_bindings/` is pure Python (enums, structs, `_loader.py`, context mixins) — works
   with only `libupscaler.so`, no compilation. `pybind11/` builds the `_upscaler` module
-  (needs `BUILD_PYTHON=ON`).
-- The `ctypes` loader searches `build/upscaler/` relative to the package **and** to CWD,
-  plus `LD_LIBRARY_PATH` — run Python from the repo root.
+  (needs `BUILD_PYTHON=ON`); the build writes `_upscaler*.so` into the source
+  `bindings/python/upscaler/pybind11/` package dir (gitignored editable-build convention —
+  do not "fix" this back to a build-tree output dir without checking the wrapper's
+  `from ._upscaler import *`).
+- The `ctypes` loader resolves the repo root from its own path (`parents[4]`) and searches
+  `<root>/build/`, `<cwd>/build/`, script-relative `build/`, system lib dirs, and
+  `LD_LIBRARY_PATH` — run Python from the repo root.
 
 ## Model conversion
 
@@ -170,15 +206,15 @@ Scale factors above are the *documented* ones; the loader only requires `> 0`.
   100 cols). **The repo is not fully formatted** — running clang-format on an untouched file
   rewrites it wholesale; always inspect `git diff` afterwards and revert unrelated churn.
 - **Python**: `black` (line-length 100 from `pyproject.toml`) + `mypy`.
-  Bare `mypy upscaler/py_upscaler/` can abort on PyQt6 stubs from `~/.local`; use
+  Bare `mypy bindings/python/upscaler/` can abort on PyQt6 stubs from `~/.local`; use
   `mypy --follow-imports=skip <files>`. `test_upscaler.py` has ~6 pre-existing errors.
 
-## CMake options (upscaler/CMakeLists.txt)
+## CMake options (root CMakeLists.txt)
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `BUILD_EXAMPLES` | ON | Build example executables |
-| `BUILD_TESTS` | OFF | Build C++ tests (adds `enable_testing()` in `upscaler/`) |
+| `BUILD_TESTS` | OFF | Build C++ tests (`enable_testing()` at root; `ctest` from `build/`) |
 | `BUILD_PYTHON` | OFF | Build pybind11 bindings (fails soft if pybind11 missing) |
 | `BUILD_WEB` | OFF | Build web API (only if `web/` exists) |
 | `UPSCALER_VULKAN` | ON | Enable Vulkan backend |
@@ -189,25 +225,27 @@ Scale factors above are the *documented* ones; the loader only requires `> 0`.
 
 ## Adding a new architecture
 
-1. Enum value in `upscaler_model_type` (`upscaler/include/upscaler.h`) — append before
+1. Enum value in `upscaler_model_type` (`include/upscaler.h`) — append before
    `UPSCALER_MODEL_CUSTOM = 100`.
 2. Detection `strcmp` in `upscaler_detect_model_type()` (`src/core/model_info.cpp`).
-3. Builder `src/processing/graph_archs/graph_<name>.cpp` (copy an existing pattern);
-   declare it in `src/processing/graph_builders.h`; add the source to `GRAPH_ARCHS` in
-   `upscaler/CMakeLists.txt`.
-4. Register in **both** switches of `src/processing/graph_common.cpp`:
+3. Builder `src/processing/graph/archs/graph_<name>.cpp` (copy an existing pattern);
+   declare it in `src/processing/graph/graph_builders.h`; add the source to `GRAPH_ARCHS` in
+   the root `CMakeLists.txt`.
+4. Register in **both** switches of `src/processing/graph/graph_dispatch.cpp`:
    `upscaler_build_model_graph()` (support check at load) **and**
    `upscaler_build_model_graph_runtime()` (dispatch). Missing either → silent
    `GRAPH_BUILD_FAILED`.
-5. `src/utils/common_utils.cpp`: **two** switches — `upscaler_model_type_name()` and
+5. `src/core/common_utils.cpp`: **two** switches — `upscaler_model_type_name()` and
    `upscaler_print_info()`.
-6. Python: `ctypes_bindings/enums.py` (`ModelType` + `ModelTypeLiteral`),
-   `pybind11/include/enums.hpp`, `pybind11/src/enums.cpp`, and **both** stubs
-   `py_upscaler/_upscaler.pyi` + `_upscaler_pybind.pyi` (type-check breaks without them).
+6. Python: `bindings/python/upscaler/ctypes_bindings/enums.py` (`ModelType` +
+   `ModelTypeLiteral`), `bindings/python/upscaler/pybind11/include/enums.hpp`,
+   `bindings/python/upscaler/pybind11/src/enums.cpp`, and **both** stubs
+   `bindings/python/upscaler/_upscaler.pyi` + `_upscaler_pybind.pyi` (type-check breaks
+   without them).
 7. `scripts/convert_model.py` → `ARCHITECTURE_MAP`.
 8. Docs tables: this file + `docs/guides/models.md`.
 9. Optional test: models are gitignored, so guard with `pytest.skip` when the GGUF is absent
-   (see `realplksr_model_path` fixture in `test_upscaler.py`).
+   (see `realplksr_model_path` fixture in `tests/python/test_upscaler.py`).
 
 Weight lookup is **exact-name only** (`create_weight_tensor` → `ggml_get_tensor`): no
 fallback, no renaming. Wrong name or shape → hard load failure.
@@ -216,6 +254,6 @@ fallback, no renaming. Wrong name or shape → hard load failure.
 
 - Full docs: `docs/index.md`
 - Architecture: `docs/architecture/overview.md`
-- Testing guide: `docs/guides/testing.md` (note: its `python3 -m ...` example is stale)
+- Testing guide: `docs/guides/testing.md`
 - Development guide: `docs/guides/development.md`
 - Python package config: `pyproject.toml`

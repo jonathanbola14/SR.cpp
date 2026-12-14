@@ -199,16 +199,16 @@ int main(int argc, char **argv) {
 ### Using the Project's Build System
 ```bash
 # From build directory (after cmake with -DBUILD_EXAMPLES=ON)
-./upscaler/examples/upscaler-minimal model.gguf input.ppm output.ppm
+./build/examples/upscaler-minimal model.gguf input.ppm output.ppm
 ```
 
 ### Standalone Compilation
 ```bash
 # Assuming library installed or built locally
-gcc -std=c11 -O2 -I/path/to/upscaler/include \
+gcc -std=c11 -O2 -I/path/to/upscaler-lib/include \
     minimal_c.c -o minimal_c \
-    -L/path/to/upscaler/build/upscaler -lupscaler \
-    -Wl,-rpath,/path/to/upscaler/build/upscaler
+    -L/path/to/upscaler-lib/build -lupscaler \
+    -Wl,-rpath,/path/to/upscaler-lib/build
 ```
 
 ---
@@ -217,7 +217,7 @@ gcc -std=c11 -O2 -I/path/to/upscaler/include \
 
 ```bash
 # Generate test model first
-python3 scripts/create_test_model.py test_model.gguf
+./build/examples/create_test_model test_model.gguf
 
 # Create test input (requires ImageMagick)
 convert -size 256x256 gradient:blue-red input.ppm

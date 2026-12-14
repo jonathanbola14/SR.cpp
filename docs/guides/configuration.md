@@ -9,7 +9,7 @@ Comprehensive guide to configuring backends, devices, logging, and threading.
 ### Automatic Backend Selection (Recommended)
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 with upscaler.Context() as ctx:
     # Automatically selects best available backend
@@ -57,7 +57,7 @@ upscaler_init_from_file("model.gguf", UPSCALER_BACKEND_CPU, -1);
 ### Enumerate Available Devices
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 # List all Vulkan devices
 devices = upscaler.Context.enumerate_devices(upscaler.BackendType.VULKAN)
@@ -111,7 +111,7 @@ struct upscaler_context *ctx = upscaler_init_from_file(
 ## Threading Configuration (CPU Backend)
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 # Set number of threads for CPU backend
 upscaler.set_num_threads(8)  # Use 8 threads
@@ -139,7 +139,7 @@ int threads = upscaler_get_num_threads();
 ## Logging Configuration
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 # Log levels: 0=none, 1=error, 2=warn, 3=info, 4=debug
 upscaler.set_log_level(3)  # Info level
@@ -184,7 +184,7 @@ upscaler_set_log_level(4);  // Debug
 
 ### Python
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 # Global settings (affect all contexts)
 upscaler.set_num_threads(8)

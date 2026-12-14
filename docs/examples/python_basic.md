@@ -20,7 +20,7 @@ pip install -e .
 
 ```python
 # basic.py
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 
@@ -68,7 +68,7 @@ if __name__ == "__main__":
 
 ```bash
 # Generate test model
-python3 scripts/create_test_model.py model.gguf
+./build/examples/create_test_model model.gguf
 
 # Create test input
 python3 -c "
@@ -112,7 +112,7 @@ For simple scripts, use the convenience function:
 
 ```python
 # one_shot.py
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 
@@ -192,7 +192,7 @@ print(f"Version info: {upscaler.version_info()}")  # {"major": 0, "minor": 2, "p
 ## Error Handling
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 try:
     with upscaler.Context() as ctx:
@@ -220,7 +220,7 @@ except upscaler.UpscalerError as e:
 Complete basic example showing all fundamental features.
 """
 import sys
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 

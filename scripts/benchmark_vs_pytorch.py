@@ -86,7 +86,7 @@ except Exception:  # torch é opcional: sem ele, mede só a biblioteca
     F = None
 
 try:
-    import upscaler.py_upscaler as upscaler
+    import upscaler as upscaler
 except Exception as exc:  # biblioteca não compilada / libupscaler.so ausente
     upscaler = None
     _LIB_IMPORT_ERROR = exc

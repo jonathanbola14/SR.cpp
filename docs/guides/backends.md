@@ -39,7 +39,7 @@ Detailed comparison of all supported compute backends: Vulkan, CUDA, Metal, CPU,
 
 ### Configuration
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 # Auto-select Vulkan device
 ctx.load_model("model.gguf", backend=upscaler.BackendType.VULKAN)
@@ -102,7 +102,7 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation python3 your_script.py
 
 ### Configuration
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 # Auto-select CUDA device
 ctx.load_model("model.gguf", backend=upscaler.BackendType.CUDA)
@@ -168,7 +168,7 @@ python3 -c "import torch; print(torch.cuda.is_available())"
 
 ### Configuration
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 # Metal is auto-selected on macOS with AUTO backend
 ctx.load_model("model.gguf", backend=upscaler.BackendType.AUTO)
@@ -205,7 +205,7 @@ tiling = upscaler.TilingConfig(1024, 1024, 64)
 
 ### Configuration
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 # Explicit CPU backend
 ctx.load_model("model.gguf", backend=upscaler.BackendType.CPU)
@@ -370,7 +370,7 @@ devices = upscaler.Context.enumerate_devices(upscaler.BackendType.CUDA)
 ### Multi-Context (Parallel Processing)
 ```python
 import threading
-import py_upscaler as upscaler
+import upscaler
 
 def process_on_gpu(gpu_id, image):
     ctx = upscaler.Context()
@@ -407,9 +407,9 @@ cmake .. \
   -DUPSCALER_SYCL=OFF
 
 # Check which backends are built
-./upscaler/examples/upscaler-minimal --list-backends
+./build/examples/upscaler-minimal --list-backends
 # Or in Python
-import py_upscaler as upscaler
+import upscaler
 print(upscaler.Context.get_supported_backends())
 ```
 

@@ -144,27 +144,27 @@ ninja  # Only rebuilds changed files
 ```bash
 cd build-debug
 # Run all tests
-./upscaler/tests/test_api
+./tests/cpp/test_api
 
 # Run with CTest (shows output on failure)
 ctest --output-on-failure
 
 # Run specific test
-./upscaler/tests/test_api --gtest_filter=test_null_context
+./tests/cpp/test_api --gtest_filter=test_null_context
 ```
 
 ### Python Tests
 ```bash
 # From repo root
 cd ..
-python3 -m pytest upscaler/py_upscaler/test_upscaler.py -v
+python3 -m pytest tests/python/test_upscaler.py -v
 
 # Or using module syntax (as per AGENTS.md)
-python3 -m upscaler.py_upscaler.test_upscaler
+pytest tests/python/test_upscaler.py
 
 # With coverage
 pip install pytest-cov
-python3 -m pytest upscaler/py_upscaler/test_upscaler.py --cov=py_upscaler
+python3 -m pytest tests/python/test_upscaler.py --cov=bindings/python/upscaler
 ```
 
 ### All Tests (CI style)
@@ -173,7 +173,7 @@ python3 -m pytest upscaler/py_upscaler/test_upscaler.py --cov=py_upscaler
 ctest --output-on-failure -j$(nproc)
 
 # From repo root
-python3 -m pytest upscaler/py_upscaler/test_upscaler.py -v
+python3 -m pytest tests/python/test_upscaler.py -v
 ```
 
 ---
@@ -183,10 +183,10 @@ python3 -m pytest upscaler/py_upscaler/test_upscaler.py -v
 ### C++ Style (LLVM, 4 spaces)
 ```bash
 # Format all C++ files
-clang-format -i upscaler/include/*.h upscaler/src/**/*.cpp upscaler/examples/*.cpp upscaler/tests/*.cpp
+clang-format -i include/*.h src/**/*.cpp examples/*.cpp tests/cpp/*.cpp
 
 # Check only (CI)
-clang-format --dry-run --Werror upscaler/include/*.h upscaler/src/**/*.cpp
+clang-format --dry-run --Werror include/*.h src/**/*.cpp
 
 # Configure: .clang-format (already in repo)
 ```
@@ -194,72 +194,45 @@ clang-format --dry-run --Werror upscaler/include/*.h upscaler/src/**/*.cpp
 ### Python Style (Black + isort)
 ```bash
 # Format
-black upscaler/py_upscaler/
-isort upscaler/py_upscaler/
+black bindings/python/upscaler/
+isort bindings/python/upscaler/
 
 # Check
-black --check upscaler/py_upscaler/
-isort --check-only upscaler/py_upscaler/
+black --check bindings/python/upscaler/
+isort --check-only bindings/python/upscaler/
 
 # Type checking
-mypy upscaler/py_upscaler/
+mypy bindings/python/upscaler/
 ```
 
 ### Linting
 ```bash
 # C++
-clang-tidy upscaler/src/**/*.cpp -p build-debug/
+clang-tidy src/**/*.cpp -p build-debug/
 
 # Python
-flake8 upscaler/py_upscaler/
+flake8 bindings/python/upscaler/
 ```
-
----
 
 ## Project Structure
 
 ```
 upscaler-lib/
-├── CMakeLists.txt              # Root CMake (minimal)
-├── ggml/                       # GGML subdirectory (built-in)
-├── upscaler/
-│   ├── CMakeLists.txt          # Main library CMake
-│   ├── include/
-│   │   ├── upscaler.h          # Public C API
-│   │   ├── upscaler_internal.h # Internal C API
-│   │   └── upscaler_version.h.in
-│   ├── src/
-│   │   ├── core/               # Context, model loading, init
-│   │   │   ├── context.cpp
-│   │   │   ├── model.cpp
-│   │   │   └── init.cpp
-│   │   ├── processing/         # Graph building, execution
-│   │   │   ├── graph.cpp
-│   │   │   ├── processor.cpp
-│   │   │   └── tiling.cpp
-│   │   ├── device/             # Backend management
-│   │   │   ├── backend.cpp
-│   │   │   ├── vulkan/
-│   │   │   ├── cuda/
-│   │   │   ├── metal/
-│   │   │   ├── cpu/
-│   │   │   ├── opencl/
-│   │   │   └── sycl/
-│   │   └── utils/              # Shared utilities
-│   ├── py_upscaler/            # Python bindings
-│   │   ├── __init__.py         # Main entry point
-│   │   ├── upscaler_pybind.cpp # pybind11 bindings
-│   │   ├── upscaler_ctypes.py  # ctypes fallback
-│   │   └── test_upscaler.py    # Python tests
-│   ├── examples/
-│   │   ├── minimal.cpp         # Minimal C example
-│   │   ├── create_test_model.cpp
-│   │   └── create_test_image.cpp
-│   └── tests/
-│       └── test_api.cpp        # C++ API tests
-├── scripts/
-│   ├── create_test_model.py    # Generate test GGUF
-│   └── convert_model.py        # Convert PyTorch → GGUF
+├── CMakeLists.txt              # Root CMake: library targets, options, subdirs
+├── include/
+│   ├── upscaler.h              # Public C API
+│   └── upscaler_version.h.in
+├── src/
+│   ├── upscaler_internal.h     # Private context/helpers (not installed)
+│   ├── core/                   # Context lifecycle, model info, init
+│   ├── processing/             # pipeline/ (execution) + graph/ (building, archs/)
+│   └── device/                 # Backend selection, device enumeration
+├── bindings/python/
+│   └── upscaler/               # Python package: ctypes_bindings/, pybind11/
+├── examples/                   # C++ examples (+ python/ manual demo)
+├── tests/                      # cpp/ (test_api) and python/ (pytest suites)
+├── ggml/                       # Vendored ggml (see AGENTS.md)
+├── scripts/                    # convert_model.py, benchmark_vs_pytorch.py
 └── docs/                       # Documentation
 ```
 
@@ -269,12 +242,12 @@ upscaler-lib/
 
 ### 1. Create Backend Directory
 ```bash
-mkdir -p upscaler/src/device/newbackend
+mkdir -p src/device/newbackend
 ```
 
 ### 2. Implement Required Interface
 
-**upscaler/src/device/newbackend/backend.cpp**
+**src/device/newbackend/backend.cpp**
 ```cpp
 #include "upscaler_internal.h"
 #include "backend.h"
@@ -298,7 +271,7 @@ struct NewBackend : Backend {
 
 ### 3. Register Backend
 
-**upscaler/src/device/backend_registry.cpp**
+**src/device/backend_registry.cpp**
 ```cpp
 #include "newbackend/backend.cpp"
 
@@ -309,7 +282,7 @@ namespace upscaler::device {
 
 ### 4. Update CMake
 ```cmake
-# upscaler/src/device/CMakeLists.txt
+# src/device/CMakeLists.txt
 if(UPSCALER_NEWBACKEND)
     add_subdirectory(newbackend)
     target_link_libraries(upscaler_core PRIVATE upscaler_newbackend)
@@ -328,7 +301,7 @@ option(UPSCALER_NEWBACKEND "Enable NewBackend support" OFF)
 
 ### 1. Add Model Type Enum
 ```c
-// upscaler/include/upscaler.h
+// include/upscaler.h
 typedef enum {
     // ... existing ...
     UPSCALER_MODEL_NEWARCH = 5,
@@ -337,7 +310,7 @@ typedef enum {
 
 ### 2. Update Model Detection
 ```cpp
-// upscaler/src/core/model.cpp
+// src/core/model.cpp
 upscaler_model_type detect_model_type(const gguf_context* ctx) {
     const char* arch = gguf_get_string(ctx, "general.architecture");
     if (strcmp(arch, "newarch") == 0) return UPSCALER_MODEL_NEWARCH;
@@ -347,7 +320,7 @@ upscaler_model_type detect_model_type(const gguf_context* ctx) {
 
 ### 3. Add Graph Builder
 ```cpp
-// upscaler/src/processing/graph_builder_newarch.cpp
+// src/processing/graph_builder_newarch.cpp
 namespace upscaler::processing {
     Graph build_newarch_graph(const Model& model) {
         // Build GGML compute graph for new architecture
@@ -357,7 +330,7 @@ namespace upscaler::processing {
 
 ### 4. Register in Graph Factory
 ```cpp
-// upscaler/src/processing/graph_factory.cpp
+// src/processing/graph_factory.cpp
 Graph build_graph(const Model& model) {
     switch (model.type) {
         case UPSCALER_MODEL_NEWARCH:
@@ -377,10 +350,10 @@ Graph build_graph(const Model& model) {
 cd build-debug
 
 # Debug C++ example
-gdb --args ./upscaler/examples/upscaler-minimal model.gguf input.ppm
+gdb --args ./build/examples/upscaler-minimal model.gguf input.ppm
 
 # Debug Python (attach)
-python3 -c "import py_upscaler; py_upscaler.Context()" &
+python3 -c "import upscaler; upscaler.Context()" &
 gdb -p $!
 
 # Or use debugpy
@@ -408,17 +381,17 @@ cmake .. -DCMAKE_BUILD_TYPE=Debug \
     -DCMAKE_C_FLAGS="-fsanitize=address"
 
 # Valgrind (CPU backend only)
-valgrind --leak-check=full ./upscaler/examples/upscaler-minimal model.gguf input.ppm
+valgrind --leak-check=full ./build/examples/upscaler-minimal model.gguf input.ppm
 ```
 
 ### Profiling
 ```bash
 # Linux perf
-perf record -g ./upscaler/examples/upscaler-minimal model.gguf input.ppm
+perf record -g ./build/examples/upscaler-minimal model.gguf input.ppm
 perf report
 
 # NVIDIA Nsight Compute (CUDA)
-nsight compute ./upscaler/examples/upscaler-minimal model.gguf input.ppm
+nsight compute ./build/examples/upscaler-minimal model.gguf input.ppm
 
 # macOS Instruments
 # Open Instruments.app, choose Time Profiler, run Python script
@@ -439,17 +412,18 @@ cmake ..  # Regenerates upscaler_version.h from git tags
 # After modifying upscaler.h
 cd build
 cmake .. -DBUILD_PYTHON=ON
-ninja py_upscaler
+ninja _upscaler
 cd ..
 pip install -e . --no-build-isolation
 ```
 
 ### Add New C API Function
-1. Add declaration to `upscaler/include/upscaler.h`
-2. Add implementation to appropriate `upscaler/src/` file
-3. Add Python binding in `upscaler/py_upscaler/upscaler_pybind.cpp`
-4. Add C++ wrapper in `upscaler/include/upscaler.h` (C++ section)
-5. Add test in `upscaler/tests/test_api.cpp`
+1. Add declaration to `include/upscaler.h`
+2. Add implementation to appropriate `src/` file
+3. Add Python binding in `bindings/python/upscaler/pybind11/src/context.cpp`
+   (and the ctypes side under `bindings/python/upscaler/ctypes_bindings/`)
+4. Add C++ wrapper in `include/upscaler.h` (C++ section)
+5. Add test in `tests/cpp/test_api.cpp`
 
 ---
 
@@ -465,7 +439,7 @@ docker run --rm -v $(pwd):/src -w /src ubuntu:22.04 bash -c "
     ctest --output-on-failure
     cd ..
     pip install -e .
-    python3 -m pytest upscaler/py_upscaler/test_upscaler.py -v
+    python3 -m pytest tests/python/test_upscaler.py -v
 "
 ```
 
@@ -502,13 +476,13 @@ ctest --output-on-failure
 set -e
 
 echo "Checking C++ format..."
-clang-format --dry-run --Werror upscaler/include/*.h upscaler/src/**/*.cpp upscaler/examples/*.cpp upscaler/tests/*.cpp
+clang-format --dry-run --Werror include/*.h src/**/*.cpp examples/*.cpp tests/cpp/*.cpp
 
 echo "Checking Python format..."
-black --check upscaler/py_upscaler/
-isort --check-only upscaler/py_upscaler/
-mypy upscaler/py_upscaler/
-flake8 upscaler/py_upscaler/
+black --check bindings/python/upscaler/
+isort --check-only bindings/python/upscaler/
+mypy bindings/python/upscaler/
+flake8 bindings/python/upscaler/
 ```
 
 ---

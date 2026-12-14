@@ -41,6 +41,7 @@
 - [Contributing Guide](../CONTRIBUTING.md) - Code style, PR process, testing
 - [Development Setup](guides/development.md) - Local development environment
 - [Running Tests](guides/testing.md) - C++ and Python test suites
+- [Benchmark vs PyTorch](../scripts/benchmark_vs_pytorch.py) - `scripts/` benchmark harness (requires the `.venv` interpreter)
 
 ---
 
@@ -62,11 +63,10 @@
 
 ## 📦 Supported Model Architectures
 
-- **Real-ESRGAN** (General photo enhancement)
-- **ESRGAN** (Anime/artwork enhancement)
-- **Waifu2x** (Anime-style images)
-- **SwinIR** (Transformer-based)
-- **Custom** (User-defined GGUF models)
+See the [Models & Formats guide](guides/models.md) for the full table of
+supported architectures (Real-ESRGAN, ESRGAN, SRVGG, HAT, RCAN, SwinIR,
+DAT, RealPLKSR, and more) and their scale factors. That guide is the
+single source for this list.
 
 ---
 
@@ -81,5 +81,4 @@
 
 ## 📄 Version
 
-Current version: **0.2.0**  
-Last updated: October 2026
+Current version: **0.2.0**

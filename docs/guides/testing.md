@@ -8,14 +8,12 @@ Comprehensive guide to running and writing tests for upscaler-lib.
 
 ```
 upscaler-lib/
-├── upscaler/tests/              # C++ tests
-│   ├── CMakeLists.txt
-│   └── test_api.cpp             # API tests
-├── upscaler/py_upscaler/        # Python tests
-│   ├── test_upscaler.py         # Python API tests
-│   └── test_integration.py      # Integration tests (if exists)
-└── build/
-    └── upscaler/tests/          # Built test binaries
+├── tests/
+│   ├── cpp/                   # C++ tests (test_api.cpp)
+│   └── python/                # pytest suites
+│       ├── test_upscaler.py   # Python API tests
+│       └── test_perf_items.py # Tiled-pipeline regression tests
+└── build/                     # Built artifacts (libupscaler.so, tests/cpp/test_api)
 ```
 
 ---
@@ -31,13 +29,13 @@ cmake .. -DBUILD_TESTS=ON -DUPSCALER_VULKAN=ON
 cmake --build . -j$(nproc)
 
 # Run test binary directly
-./upscaler/tests/test_api
+./tests/cpp/test_api
 
 # Run with CTest (recommended)
 ctest --output-on-failure
 
 # Run specific test
-./upscaler/tests/test_api --gtest_filter=test_null_context
+./tests/cpp/test_api --gtest_filter=test_null_context
 
 # Verbose output
 ctest -V
@@ -56,17 +54,17 @@ cd /path/to/upscaler-lib
 pip install -e .
 
 # Run tests
-python3 -m pytest upscaler/py_upscaler/test_upscaler.py -v
+python3 -m pytest tests/python/test_upscaler.py -v
 
 # Run with module syntax (as per AGENTS.md)
-python3 -m upscaler.py_upscaler.test_upscaler
+pytest tests/python/test_upscaler.py
 
 # Run specific test
-python3 -m pytest upscaler/py_upscaler/test_upscaler.py::test_context_manager -v
+python3 -m pytest tests/python/test_upscaler.py::test_unified_api -v
 
 # With coverage
 pip install pytest-cov
-python3 -m pytest upscaler/py_upscaler/test_upscaler.py --cov=py_upscaler --cov-report=html
+python3 -m pytest tests/python/test_upscaler.py --cov=bindings/python/upscaler --cov-report=html
 ```
 
 ### All Tests (CI Style)
@@ -76,7 +74,7 @@ python3 -m pytest upscaler/py_upscaler/test_upscaler.py --cov=py_upscaler --cov-
 ctest --output-on-failure -j$(nproc)
 
 # From repo root - both C++ and Python
-ctest --output-on-failure -j$(nproc) && python3 -m pytest upscaler/py_upscaler/test_upscaler.py -v
+ctest --output-on-failure -j$(nproc) && python3 -m pytest tests/python/test_upscaler.py -v
 ```
 
 ---
@@ -122,7 +120,7 @@ int main() {
 ### Adding New C++ Tests
 
 ```cpp
-// upscaler/tests/test_new_feature.cpp
+// tests/cpp/test_new_feature.cpp
 #include "upscaler.h"
 #include <gtest/gtest.h>  // If using Google Test
 #include <vector>
@@ -197,7 +195,7 @@ int main(int argc, char** argv) {
 ### CMake for New Tests
 
 ```cmake
-# upscaler/tests/CMakeLists.txt
+# tests/cpp/CMakeLists.txt
 # Add to existing file
 
 # GoogleTest (if available)
@@ -216,15 +214,15 @@ add_test(NAME test_new_feature COMMAND test_new_feature)
 ### Existing Tests (test_upscaler.py)
 
 ```python
-# upscaler/py_upscaler/test_upscaler.py
+# tests/python/test_upscaler.py
 import sys
 import os
 import numpy as np
 
-# Add build path for pybind11 module
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'build', 'upscaler', 'py_upscaler'))
+# Add in-tree Python package path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'bindings', 'python'))
 
-import py_upscaler as upscaler
+import upscaler
 
 
 def test_version():
@@ -247,13 +245,13 @@ def test_enums():
 def test_context_manager():
     """Test context manager basic usage."""
     # Create test model
-    from create_test_model import create_test_model
+    import subprocess  # generates the model via the C++ example binary
     import tempfile
     
     with tempfile.NamedTemporaryFile(suffix='.gguf', delete=False) as f:
         model_path = f.name
     
-    create_test_model(model_path)
+    subprocess.run(["./build/examples/create_test_model", model_path], check=True)
     
     try:
         with upscaler.Context() as ctx:
@@ -279,13 +277,13 @@ def test_context_manager():
 
 def test_upscale_image_function():
     """Test one-shot upscale_image function."""
-    from create_test_model import create_test_model
+    import subprocess  # generates the model via the C++ example binary
     import tempfile
     
     with tempfile.NamedTemporaryFile(suffix='.gguf', delete=False) as f:
         model_path = f.name
     
-    create_test_model(model_path)
+    subprocess.run(["./build/examples/create_test_model", model_path], check=True)
     
     try:
         input_img = np.random.rand(32, 32, 3).astype(np.float32)
@@ -301,13 +299,13 @@ def test_upscale_image_function():
 
 def test_tiling():
     """Test tiling configuration."""
-    from create_test_model import create_test_model
+    import subprocess  # generates the model via the C++ example binary
     import tempfile
     
     with tempfile.NamedTemporaryFile(suffix='.gguf', delete=False) as f:
         model_path = f.name
     
-    create_test_model(model_path)
+    subprocess.run(["./build/examples/create_test_model", model_path], check=True)
     
     try:
         with upscaler.Context() as ctx:
@@ -328,13 +326,13 @@ def test_tiling():
 
 def test_async():
     """Test async processing."""
-    from create_test_model import create_test_model
+    import subprocess  # generates the model via the C++ example binary
     import tempfile
     
     with tempfile.NamedTemporaryFile(suffix='.gguf', delete=False) as f:
         model_path = f.name
     
-    create_test_model(model_path)
+    subprocess.run(["./build/examples/create_test_model", model_path], check=True)
     
     try:
         with upscaler.Context() as ctx:
@@ -386,13 +384,13 @@ def test_error_handling():
 
 def test_progress_callback():
     """Test progress callback."""
-    from create_test_model import create_test_model
+    import subprocess  # generates the model via the C++ example binary
     import tempfile
     
     with tempfile.NamedTemporaryFile(suffix='.gguf', delete=False) as f:
         model_path = f.name
     
-    create_test_model(model_path)
+    subprocess.run(["./build/examples/create_test_model", model_path], check=True)
     
     try:
         progress_values = []
@@ -436,11 +434,11 @@ if __name__ == "__main__":
 ### Adding New Python Tests
 
 ```python
-# upscaler/py_upscaler/test_new_feature.py
+# bindings/python/upscaler/test_new_feature.py
 import pytest
 import numpy as np
-import py_upscaler as upscaler
-from create_test_model import create_test_model
+import upscaler
+import subprocess  # generates the model via the C++ example binary
 import tempfile
 import os
 
@@ -450,7 +448,7 @@ def test_model():
     """Create a temporary test model."""
     with tempfile.NamedTemporaryFile(suffix='.gguf', delete=False) as f:
         model_path = f.name
-    create_test_model(model_path)
+    subprocess.run(["./build/examples/create_test_model", model_path], check=True)
     yield model_path
     os.unlink(model_path)
 
@@ -516,7 +514,7 @@ def test_cancel_async(context):
 ```python
 # tests/test_real_models.py
 import pytest
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 from PIL import Image
 
@@ -551,10 +549,10 @@ def test_real_model(name, path):
 
 ```bash
 # Mark integration tests
-pytest -m integration upscaler/py_upscaler/test_real_models.py -v
+pytest -m integration bindings/python/upscaler/test_real_models.py -v
 
 # Or run all except integration
-pytest -m "not integration" upscaler/py_upscaler/ -v
+pytest -m "not integration" bindings/python/upscaler/ -v
 ```
 
 ---
@@ -568,8 +566,8 @@ pytest -m "not integration" upscaler/py_upscaler/ -v
 import time
 import statistics
 import numpy as np
-import py_upscaler as upscaler
-from create_test_model import create_test_model
+import upscaler
+import subprocess  # generates the model via the C++ example binary
 import tempfile
 import os
 
@@ -601,7 +599,7 @@ def main():
     # Create test model
     with tempfile.NamedTemporaryFile(suffix='.gguf', delete=False) as f:
         model_path = f.name
-    create_test_model(model_path)
+    subprocess.run(["./build/examples/create_test_model", model_path], check=True)
     
     try:
         # Test different backends
@@ -720,7 +718,7 @@ jobs:
       
       - name: Run Python tests
         run: |
-          python3 -m pytest upscaler/py_upscaler/test_upscaler.py -v
+          python3 -m pytest tests/python/test_upscaler.py -v
       
       - name: Run benchmarks
         if: matrix.build-type == 'Release'
@@ -758,8 +756,8 @@ xdg-open coverage_html/index.html
 
 ```bash
 pip install pytest-cov
-python3 -m pytest upscaler/py_upscaler/test_upscaler.py \
-    --cov=py_upscaler \
+python3 -m pytest tests/python/test_upscaler.py \
+    --cov=bindings/python/upscaler \
     --cov-report=html \
     --cov-report=term-missing
 
@@ -773,11 +771,8 @@ xdg-open htmlcov/index.html
 
 ### "Model file not found"
 ```bash
-# Generate test model first
-cd build
-./upscaler/examples/create_test_model test_model.gguf
-# Or from source
-python3 scripts/create_test_model.py test_model.gguf
+# Generate test model first (from repo root, after building):
+./build/examples/create_test_model build/test_model.gguf
 ```
 
 ### "Vulkan validation errors in tests"
@@ -794,7 +789,7 @@ ctest -D UPSCALER_TEST_BACKEND=CPU
 pip install -e . --verbose
 
 # Check module location
-python3 -c "import py_upscaler; print(py_upscaler.__file__)"
+python3 -c "import upscaler; print(upscaler.__file__)"
 ```
 
 ### "Tests hang on GPU"

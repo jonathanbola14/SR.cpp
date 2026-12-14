@@ -66,17 +66,15 @@ Issues = "https://github.com/jonathan/upscaler-lib/issues"
 Documentation = "https://github.com/jonathan/upscaler-lib/blob/main/README.md"
 
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["py_upscaler*"]
-
-[tool.setuptools.package-dir]
-py_upscaler = "upscaler/py_upscaler"
+where = ["bindings/python"]
+include = ["upscaler*"]
 
 [tool.setuptools.package-data]
 "*" = ["*.pyi", "*.so", "*.dylib", "*.dll", "*.pyd"]
 
 [tool.pytest.ini_options]
-testpaths = ["upscaler/py_upscaler"]
+testpaths = ["tests/python"]
+pythonpath = ["bindings/python"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short"
@@ -114,7 +112,7 @@ exclude = [
 ]
 
 [tool.coverage.run]
-source = ["upscaler/py_upscaler"]
+source = ["bindings/python/upscaler"]
 omit = ["*/test_*.py", "*/__main__.py"]
 
 [tool.coverage.report]

@@ -43,6 +43,7 @@ models/*
 
 # Graphify knowledge graph (generated over src/)
 src/graphify-out/
+graphify-out/
 
 # Local tooling config (machine-specific absolute paths)
 opencode.json

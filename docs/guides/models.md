@@ -72,6 +72,38 @@ GGUF (GPT-GGML Unified Format) is a binary format for storing models with metada
 - **Use case**: User-trained models
 - **Requirements**: Must follow GGUF tensor naming conventions
 
+### Convolution kernels per architecture
+
+Every builder below goes through `apply_conv2d_direct()` with the pad
+derived from the weight shape at runtime (`pad = K/2`), so same-size
+convolutions keep the spatial dimensions for any odd square kernel.
+On CPU/F32 the direct register-blocked kernel handles odd square
+kernels 1x1..11x11 (AVX2: masked edge tiles instead of a scalar pad-edge
+path, tile-major work decomposition with an OC-major branch for small-IC
+first layers); anything else (even/non-square kernels, K > 11, non-F32
+or non-contiguous tensors) falls back to `ggml_conv_2d` with the same
+pad. On Vulkan/F32-contiguous, `apply_conv2d_direct()` instead emits a
+single `GGML_OP_CONV_2D` node via `ggml_conv_2d_direct()`, dispatched by
+ggml-vulkan to its implicit-GEMM `conv2d_mm` shader (an opt-in direct
+compute shader, `GGML_VK_CONV2D_DIRECT=1`, also exists but measured
+~10x slower than the implicit GEMM on RADV — see the gate comment in
+`ggml/src/ggml-vulkan/ggml-vulkan.cpp`).
+
+| Architecture | Builder conv sites | Kernel sizes |
+|--------------|--------------------|--------------|
+| SRVGG (`srvgg`, `realesrgan-anime`, `realesrgan-video`) | 2 (body loop + final) | runtime; conventionally 3x3 |
+| Real-ESRGAN / ESRGAN | 4 (ESRGAN delegates to Real-ESRGAN) | runtime; conventionally 3x3 (`body.0` documented 3x3) |
+| Waifu2x | 5 (input, 2× resblock, upconv, output) | runtime; conventionally 3x3 |
+| SRCNN / FSRCNN / ESPCN / VDSR | 5 (ESPCN branch: 3; SRCNN branch: 2) | runtime; SRCNN conv1 9x9, FSRCNN 5x5 + 1x1/3x3 middle, VDSR 3x3, ESPCN features 5x5 |
+| HAT | 7 (incl. 1x1 channel attention on GAP output) | runtime; conventionally 3x3 + 1x1 CA |
+| RCAN | 7 (incl. 1x1 channel attention on GAP output) | runtime; conventionally 3x3 + 1x1 CA |
+| DAT | `dat_conv` central helper (16 indirect sites) + 1 direct upsample conv + depthwise convs via `ggml_conv_2d_dw` (pad also derived) | runtime; conventionally 3x3, 1x1 interactions, 3x3 depthwise |
+| BasicVSR / IconVSR | 4 (IconVSR delegates to BasicVSR) | runtime; conventionally 3x3 |
+| RealPLKSR | 6 direct sites (five 3x3 + one 1x1 refine) + 17x17 partial large-kernel conv via `ggml_conv_2d` (outside the direct-kernel range) | fixed by architecture: 3x3, 1x1, 17x17 |
+| SwinIR | none (interpolation fallback in this builder) | — |
+| Swin2SR | none directly (delegates to the HAT builder) | inherits HAT kernels |
+| Custom | 1 generic site (any `*.weight` tensor) | runtime; any square kernel |
+
 ---
 
 ## Model Tensor Naming Convention
@@ -115,11 +147,8 @@ also supported.
 ### Simple Identity Model (for testing)
 
 ```bash
-# Using provided script
-python3 scripts/create_test_model.py test_model.gguf
-
-# Or from build directory
-./upscaler/examples/create_test_model test_model.gguf
+# Using the C++ example (after building):
+./build/examples/create_test_model build/test_model.gguf
 ```
 
 This creates a minimal 1x1 convolution that acts as identity (pass-through).
@@ -216,7 +245,7 @@ optional arguments:
 ### From File (Standard)
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 
 with upscaler.Context() as ctx:
     ctx.load_model("path/to/model.gguf")

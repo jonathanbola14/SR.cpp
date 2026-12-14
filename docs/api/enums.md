@@ -173,7 +173,7 @@ static const upscaler_process_options UPSCALER_PROCESS_OPTIONS_DEFAULT = {
 
 ---
 
-## Python Enums (py_upscaler)
+## Python Enums (upscaler)
 
 ### `ModelType` (IntEnum)
 ```python

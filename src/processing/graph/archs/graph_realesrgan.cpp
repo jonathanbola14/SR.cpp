@@ -153,10 +153,20 @@ struct ggml_cgraph *build_realesrgan_graph_runtime(struct upscaler_context *uctx
     (void)out_W;
 
     struct ggml_tensor *compact_final = ggml_get_tensor(uctx->model_ctx, "body.66.weight");
-    if (compact_final && compact_final->ne[0] == (int64_t)uctx->output_channels *
-                                                     uctx->scale_factor * uctx->scale_factor)
+    if (compact_final)
     {
-        return build_srvgg_graph_runtime(uctx, ctx, input, out_H, out_W);
+        // Output channels live in ne[3] in the GGUF layout ([KW,KH,IC,OC]);
+        // legacy (non-reversed) checkpoints keep them in ne[0], mirroring
+        // the legacy_transposed heuristic in create_weight_tensor.
+        struct ggml_tensor *compact_bias = ggml_get_tensor(uctx->model_ctx, "body.66.bias");
+        const bool legacy_transposed = compact_bias &&
+                                       compact_final->ne[0] == compact_bias->ne[0] &&
+                                       compact_final->ne[3] != compact_bias->ne[0];
+        const int64_t compact_oc = legacy_transposed ? compact_final->ne[0] : compact_final->ne[3];
+        if (compact_oc == (int64_t)uctx->output_channels * uctx->scale_factor * uctx->scale_factor)
+        {
+            return build_srvgg_graph_runtime(uctx, ctx, input, out_H, out_W);
+        }
     }
 
     if (uctx->scale_factor != 4 && uctx->scale_factor != 2 && uctx->scale_factor != 1)

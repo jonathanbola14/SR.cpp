@@ -21,7 +21,7 @@ Understanding float32, float16, uint8 handling and automatic conversion in upsca
 The library automatically converts input to float32, processes, then converts to requested output type.
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 
 img_uint8 = np.random.randint(0, 255, (256, 256, 3), dtype=np.uint8)
@@ -53,7 +53,7 @@ with upscaler.Context() as ctx:
 ### Python - ProcessOptions
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 
 img = np.random.randint(0, 255, (512, 512, 3), dtype=np.uint8)
@@ -215,7 +215,7 @@ for i, out in enumerate(output_batch):
 ### Benchmark Example
 
 ```python
-import py_upscaler as upscaler
+import upscaler
 import numpy as np
 import time
 

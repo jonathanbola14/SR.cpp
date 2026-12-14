@@ -16,7 +16,7 @@ pip install pillow
 
 ```python
 # file_to_file_simple.py
-import py_upscaler as upscaler
+import upscaler
 from PIL import Image
 
 # One-shot file processing
@@ -41,7 +41,7 @@ That's it! The function handles:
 
 ```python
 # batch_directory.py
-import py_upscaler as upscaler
+import upscaler
 from pathlib import Path
 import sys
 
@@ -109,7 +109,7 @@ if __name__ == "__main__":
 
 ```python
 # batch_with_options.py
-import py_upscaler as upscaler
+import upscaler
 from pathlib import Path
 import sys
 
@@ -176,7 +176,7 @@ if __name__ == "__main__":
 
 ```python
 # recursive_batch.py
-import py_upscaler as upscaler
+import upscaler
 from pathlib import Path
 import argparse
 
@@ -236,7 +236,7 @@ if __name__ == "__main__":
 
 ```python
 # parallel_batch.py
-import py_upscaler as upscaler
+import upscaler
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
@@ -322,7 +322,7 @@ parallel_batch(
 
 ```python
 # multi_gpu_batch.py
-import py_upscaler as upscaler
+import upscaler
 from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
 import os
@@ -381,7 +381,7 @@ def distribute_across_gpus(model_path, input_dir, output_dir, num_gpus=2):
 
 ```python
 # preserve_metadata.py
-import py_upscaler as upscaler
+import upscaler
 from PIL import Image
 from pathlib import Path
 
@@ -427,7 +427,7 @@ upscale_preserve_metadata("model.gguf", "photo.jpg", "photo_4x.jpg")
 
 ```python
 # watch_directory.py
-import py_upscaler as upscaler
+import upscaler
 from pathlib import Path
 import time
 from watchdog.observers import Observer
@@ -499,7 +499,7 @@ Command-line interface for batch upscaling.
 """
 import argparse
 import sys
-import py_upscaler as upscaler
+import upscaler
 from pathlib import Path
 
 def main():
