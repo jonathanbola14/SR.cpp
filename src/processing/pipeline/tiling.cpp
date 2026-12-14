@@ -3,6 +3,8 @@
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 #include "processing_internal.h"
@@ -142,6 +144,95 @@ size_t upscaler_estimate_tile_memory(struct upscaler_context *ctx, int tw, int t
     }
     cache->entries.push_back({tw, th, scale, batch, mode, ++cache->tick, mem_bytes});
     return mem_bytes;
+}
+
+// Opt-in performance probe for suggest_tiling (UPSCALER_TILING_PERF_PROBE=1).
+// The default suggestion is memory-driven ("largest tile that fits"); with the
+// probe enabled, a few candidate tile sizes around that choice are timed with
+// real computes and the one with the best predicted whole-image throughput
+// (per-tile time x tile count) wins, subject to the same memory budget.
+// Cost: ~2 computes per candidate (warmup + timed), so this is a tuning aid,
+// not a per-frame path. Any probe failure silently falls back to the
+// memory-driven choice. Side effect: probing goes through
+// upscaler_process_ex's single-graph cache, so the ctx graph cache ends up
+// holding the last probed shape (the next real call rebuilds once if needed);
+// the tiled-pipeline graph cache is not touched.
+static bool upscaler_perf_probe_enabled()
+{
+    const char *env = getenv("UPSCALER_TILING_PERF_PROBE");
+    return env && env[0] && env[0] != '0';
+}
+
+static bool upscaler_perf_probe_tile(struct upscaler_context *ctx, int tw, int th, int scale,
+                                     upscaler_scale_mode mode, int batch, double *out_ms)
+{
+    const int in_C = ctx->input_channels;
+    const int out_C = ctx->output_channels;
+    if (tw <= 0 || th <= 0 || in_C <= 0 || out_C <= 0 || batch <= 0)
+    {
+        return false;
+    }
+    const size_t in_elems = (size_t)batch * (size_t)tw * (size_t)th * (size_t)in_C;
+    const size_t out_elems =
+        (size_t)batch * (size_t)tw * (size_t)scale * (size_t)th * (size_t)scale * (size_t)out_C;
+    // Bound host scratch for the probe; larger candidates are skipped and
+    // keep the memory-driven choice (see the incumbent rule in step 5).
+    const size_t max_probe_bytes = (size_t)1024 * 1024 * 1024;
+    if ((in_elems + out_elems) > max_probe_bytes / sizeof(float))
+    {
+        return false;
+    }
+    float *probe_in = (float *)malloc(in_elems * sizeof(float));
+    float *probe_out = (float *)malloc(out_elems * sizeof(float));
+    if (!probe_in || !probe_out)
+    {
+        free(probe_in);
+        free(probe_out);
+        return false;
+    }
+    for (size_t i = 0; i < in_elems; i++)
+    {
+        probe_in[i] = (float)(i % 251) * (1.0f / 251.0f);
+    }
+
+    const int out_w = tw * scale;
+    const int out_h = th * scale;
+    // Warmup: builds/caches the graph for this shape; excluded from timing
+    // because real tiled runs also build each tile graph only once.
+    bool ok = upscaler_process_ex(ctx, probe_in, batch, th, tw, in_C, probe_out, out_h, out_w,
+                                  mode) == UPSCALER_SUCCESS;
+    double best_ms = 0.0;
+    if (ok)
+    {
+        // Timed repetitions (cache hits): take the min, and repeat a fast
+        // candidate a few times so timer noise does not dominate. A slow
+        // candidate (the expensive case) stops after a single timed run.
+        best_ms = HUGE_VAL;
+        for (int rep = 0; rep < 4; rep++)
+        {
+            double t0 = upscaler_profile_now_ms();
+            int rc = upscaler_process_ex(ctx, probe_in, batch, th, tw, in_C, probe_out, out_h,
+                                         out_w, mode);
+            double dt = upscaler_profile_now_ms() - t0;
+            if (rc != UPSCALER_SUCCESS)
+            {
+                ok = false;
+                break;
+            }
+            best_ms = std::min(best_ms, dt);
+            if (best_ms >= 10.0)
+            {
+                break;
+            }
+        }
+    }
+    free(probe_in);
+    free(probe_out);
+    if (ok)
+    {
+        *out_ms = best_ms;
+    }
+    return ok;
 }
 
 int upscaler_suggest_tiling_ex(struct upscaler_context *ctx, int width, int height,
@@ -456,6 +547,134 @@ int upscaler_suggest_tiling_ex(struct upscaler_context *ctx, int width, int heig
         upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
                            "Could not find a tile configuration within the device memory budget");
         return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
+    // 5. Optional performance probe (UPSCALER_TILING_PERF_PROBE=1): among the
+    //    memory-feasible candidates {current choice, 3/4 side, 1/2 side},
+    //    pick the one minimizing predicted whole-image time
+    //    (per-tile compute x tile count). Only inside the budget verified
+    //    above; any probe failure keeps the memory-driven choice.
+    if (upscaler_perf_probe_enabled() && !ctx->async_pending)
+    {
+        auto overlap_for = [&](int cw, int ch) -> int
+        {
+            int ov = std::min(min_overlap, std::min(cw, ch) / 4);
+            ov = (ov / 2) * 2; // Keep even, mirroring step 4
+            if (ov < 8 && std::min(cw, ch) > 16)
+                ov = 8;
+            return ov;
+        };
+
+        const bool debug = getenv("UPSCALER_TILING_DEBUG") != NULL;
+        struct perf_candidate
+        {
+            int tw;
+            int th;
+            int ov;
+            size_t mem;
+            double predicted_ms;
+        };
+        perf_candidate best{};
+        bool have_best = false;
+        bool incumbent_probed = false;
+
+        // Candidate 0 is the exact memory-driven choice (the fallback);
+        // candidates 1..2 shrink the side by 3/4 and 1/2.
+        const int base_side = std::max(cur_w, cur_h);
+        const double factors[3] = {1.0, 0.75, 0.5};
+        for (int ci = 0; ci < 3; ci++)
+        {
+            int cand_tw, cand_th, cand_ov;
+            size_t cand_mem;
+            if (ci == 0)
+            {
+                cand_tw = tile_w;
+                cand_th = tile_h;
+                cand_ov = overlap;
+                cand_mem = total_mem;
+            }
+            else
+            {
+                int side = std::max(floor_tile, align_down((int)(base_side * factors[ci])));
+                int cw = std::min(side, width);
+                int ch = std::min(side, height);
+                cand_ov = overlap_for(cw, ch);
+                cand_tw = balance_dim(width, cw, cand_ov, floor_tile);
+                cand_th = balance_dim(height, ch, cand_ov, floor_tile);
+                cand_ov = std::min(cand_ov, std::min(cand_tw, cand_th) / 2);
+                if (cand_tw <= 0 || cand_th <= 0)
+                {
+                    continue;
+                }
+                cand_mem = grid_memory(cand_tw, cand_th, cand_ov);
+                if (cand_mem == SIZE_MAX || cand_mem > budget)
+                {
+                    continue;
+                }
+            }
+
+            int cx, cy;
+            tile_counts(cand_tw, cand_th, cand_ov, cx, cy);
+            int n_tiles = cx * cy;
+            if (n_tiles <= 1)
+            {
+                continue; // Nothing to tile-optimize for a single tile
+            }
+            // Dedup against the incumbent (e.g. 3/4 side balancing to same tile)
+            if (have_best && cand_tw == best.tw && cand_th == best.th && cand_ov == best.ov)
+            {
+                continue;
+            }
+
+            double ms = 0.0;
+            if (!upscaler_perf_probe_tile(ctx, cand_tw, cand_th, scale, mode, eff_batch, &ms))
+            {
+                continue;
+            }
+            if (ci == 0)
+            {
+                incumbent_probed = true;
+            }
+            double predicted = ms * (double)n_tiles;
+            if (debug)
+            {
+                fprintf(stderr,
+                        "[perf-probe] tile=%dx%d overlap=%d tiles=%d ms=%.3f predicted=%.1fms\n",
+                        cand_tw, cand_th, cand_ov, n_tiles, ms, predicted);
+            }
+            bool better =
+                !have_best || predicted < best.predicted_ms - 1e-9 ||
+                (predicted <= best.predicted_ms + 1e-9 && cand_tw * cand_th > best.tw * best.th);
+            if (better)
+            {
+                best = {cand_tw, cand_th, cand_ov, cand_mem, predicted};
+                have_best = true;
+            }
+        }
+
+        // Only override the memory-driven choice when the incumbent itself
+        // was measured -- otherwise the winner would be an uncompared guess
+        // (e.g. the incumbent exceeded the probe buffer cap).
+        if (have_best && incumbent_probed)
+        {
+            if (debug)
+            {
+                fprintf(stderr, "[perf-probe] chose tile=%dx%d overlap=%d predicted=%.1fms\n",
+                        best.tw, best.th, best.ov, best.predicted_ms);
+            }
+            tile_w = best.tw;
+            tile_h = best.th;
+            overlap = best.ov;
+            total_mem = best.mem;
+        }
+        else if (debug && have_best)
+        {
+            fprintf(stderr, "[perf-probe] incumbent not probed; keeping tile=%dx%d overlap=%d\n",
+                    tile_w, tile_h, overlap);
+        }
+        // Probing may have set a (benign) error on a failed candidate; the
+        // suggestion itself succeeded.
+        upscaler_clear_error();
     }
 
     int tiles_x, tiles_y;

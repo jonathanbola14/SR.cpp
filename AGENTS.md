@@ -96,6 +96,7 @@ Test quirks:
   `UPSCALER_DAT_DEBUG=1` (DAT tensor dumps), `UPSCALER_PIPELINE_DEPTH=1..4`,
   `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile non-finite scan + fresh-graph retry when stitching),
   `UPSCALER_FEATHER=0` (disable overlap feathering; legacy hard midpoint crop),
+  `UPSCALER_TILING_PERF_PROBE=1` (opt-in: time candidate tiles in `suggest_tiling` and pick by throughput),
   `UPSCALER_NUM_THREADS=N` (CPU thread count).
 - **CPU thread count**: effective = `upscaler_set_num_threads()` > `UPSCALER_NUM_THREADS` env >
   `hardware_concurrency` (resolved by `upscaler_effective_num_threads()` in `backend_manager.cpp`).
@@ -128,9 +129,14 @@ Test quirks:
   for each distinct graph in the balanced grid (exact sum, shrink-to-fit loop); a linear
   `fixed + per_px*area` model from two small probes bounds the search (no full-image probe when
   it clearly cannot fit; strips can use tiles longer than the short side). Suggested
-  `pipeline_depth` is wired through `process_tiled()` (explicit > env > auto > 2). Deliberately
-  **not** perf-probed: timing real computes at several tile sizes would make `suggest_tiling`
-  slow/side-effectful; largest-fitting tile + depth-by-tile-count is the heuristic.
+  `pipeline_depth` is wired through `process_tiled()` (explicit > env > auto > 2). Perf probing is
+  **opt-in** (`UPSCALER_TILING_PERF_PROBE=1`, off by default): step 5 of `suggest_tiling_ex()` times
+  real computes (warmup excluded, min of adaptive reps) for the memory-driven tile plus 3/4- and
+  1/2-side candidates and picks the best predicted whole-image time (`ms × tile count`) among
+  in-budget grids — but only overrides when the incumbent itself was probed (host probe buffers are
+  capped at 1 GiB); failures fall back silently. Probing goes through `upscaler_process_ex`, so it
+  evicts the ctx single-graph cache shape (one rebuild on the next real call) and must not run with
+  async work pending. Debug lines under `UPSCALER_TILING_DEBUG=1` (`[perf-probe] ...`).
 - Overlap stitching **feathers** (`tile_stitch.cpp`): tiles are stitched in row-major order, so
   each writes its full extent and raised-cosine-blends (`wx*wy` in corners, 0 at its own edge →
   1 past the overlap zone) against neighbours already in the output — all dtypes (F32/U8 inline,

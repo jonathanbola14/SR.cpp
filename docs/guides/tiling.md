@@ -244,6 +244,14 @@ product of the x/y weights. This replaces the old hard crop at the overlap
 midpoint, which left a visible seam where the two tiles' edge estimates
 disagreed.
 
+Tile *sizing* by default is memory-driven (largest tile that fits the device
+budget). As an opt-in tuning aid, `UPSCALER_TILING_PERF_PROBE=1` makes
+`suggest_tiling()` also time real computes for a few candidate tile sizes
+around that choice and pick the best predicted whole-image throughput within
+the same budget; each candidate costs a couple of tile computes, so leave it
+off for per-frame calls. Add `UPSCALER_TILING_DEBUG=1` to see the measured
+candidates on stderr.
+
 ```
 Tile 1: [==========]
 Tile 2:        [==========]

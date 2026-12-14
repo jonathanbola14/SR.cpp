@@ -608,6 +608,53 @@ def test_item4_suggest_repeated_calls_stay_fast(ctx_auto):
     assert elapsed < 5.0, f"100 cached suggests took {elapsed:.2f}s"
 
 
+PERF_PROBE_SNIPPET = SNIPPET_PREAMBLE + (
+    "ctx = UpscalerContext()\n"
+    "ctx.load_model(MODEL)\n"
+    "cfg = ctx.suggest_tiling(16000, 12000)\n"
+    "print(f'SUGGESTED {cfg.tile_width} {cfg.tile_height} {cfg.tile_overlap} "
+    "{cfg.pipeline_depth}', flush=True)\n"
+)
+
+
+def _parse_suggested(stdout):
+    for line in stdout.splitlines():
+        if line.startswith("SUGGESTED "):
+            parts = line.split()
+            return tuple(int(p) for p in parts[1:])
+    raise AssertionError(f"no SUGGESTED line in stdout:\n{stdout}")
+
+
+def test_item4_perf_probe_opt_in_measures_candidates():
+    """UPSCALER_TILING_PERF_PROBE=1 must time real computes for several
+    candidate tiles (logged under UPSCALER_TILING_DEBUG) and still return a
+    valid in-budget config. The exact winner is timing-dependent, so only
+    the mechanism and the invariants are asserted, not the chosen tile."""
+    res = run_subprocess(
+        PERF_PROBE_SNIPPET,
+        env={"UPSCALER_TILING_PERF_PROBE": "1", "UPSCALER_TILING_DEBUG": "1"},
+    )
+    assert res.returncode == 0, res.stderr[-2000:]
+    probe_lines = [ln for ln in res.stderr.splitlines() if "[perf-probe] tile=" in ln]
+    assert len(probe_lines) >= 2, f"expected >=2 probed candidates:\n{res.stderr[-2000:]}"
+    assert "[perf-probe] chose" in res.stderr, res.stderr[-2000:]
+    tw, th, ov, depth = _parse_suggested(res.stdout)
+    assert 0 < tw <= 16000 and 0 < th <= 12000, (tw, th)
+    assert 0 <= ov < min(tw, th), (tw, th, ov)
+    assert 1 <= depth <= 4
+
+
+def test_item4_perf_probe_off_by_default():
+    """Without the env var, suggest_tiling never probes (no perf-probe
+    output, memory-driven choice only) -- repeated suggests stay cheap."""
+    res = run_subprocess(PERF_PROBE_SNIPPET, env={"UPSCALER_TILING_DEBUG": "1"})
+    assert res.returncode == 0, res.stderr[-2000:]
+    assert "[perf-probe]" not in res.stderr
+    tw, th, ov, depth = _parse_suggested(res.stdout)
+    assert 0 < tw <= 16000 and 0 < th <= 12000, (tw, th)
+    assert 0 <= ov < min(tw, th), (tw, th, ov)
+
+
 # ---------------------------------------------------------------------------
 # Item 5 - row memcpy extraction/stitching, no re-extraction at stitch
 # ---------------------------------------------------------------------------
