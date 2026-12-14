@@ -3903,7 +3903,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             spec_constants_cpy.push_back(conv2d_WN); \
             ggml_vk_create_pipeline( \
                 device, c.second, #name #type_suffix, \
-                name##type_suffix##spv_suffix##_len, name##type_suffix##spv_suffix##_data, "main", 3, \
+                state.bias ? (conv2d_UNROLL ? conv2d_bias_f32_unroll_len : conv2d_bias_f32_len) : name##type_suffix##spv_suffix##_len, \
+                state.bias ? (const void *) (conv2d_UNROLL ? conv2d_bias_f32_unroll_data : conv2d_bias_f32_data) : (const void *) (name##type_suffix##spv_suffix##_data), "main", state.bias ? 4 : 3, \
                 sizeof(vk_op_conv2d_push_constants), wg_denoms, spec_constants_cpy, 1, true, use_collectives || conv2d_required_subgroup_size, conv2d_required_subgroup_size);    \
         }
 #define CREATE_CONVS(spv_suffix) \
@@ -9368,7 +9369,11 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
                                       (CRS % BS_CRS == 0) &&
                                       (NPQ % BS_NPQ == 0)) ? 1u : 0u;
 
-            vk_conv2d_pipeline_state conv2d_pipeline_state(s0, s1, p0, p1, d0, d1, KW, KH, aligned);
+            const bool bias_epilogue = op == GGML_OP_CONV_2D && src0->type == GGML_TYPE_F32 &&
+                                       src2 != nullptr && src2->type == GGML_TYPE_F32 &&
+                                       ctx->num_additional_fused_ops == 1 && !ctx->device->coopmat_support &&
+                                       !ctx->device->coopmat2 && !ctx->device->fp16;
+            vk_conv2d_pipeline_state conv2d_pipeline_state(s0, s1, p0, p1, d0, d1, KW, KH, aligned, bias_epilogue);
 
             std::map<vk_conv2d_pipeline_state, vk_pipeline> *pipelines = nullptr;
             if (op == GGML_OP_CONV_2D) {
@@ -12166,7 +12171,7 @@ static bool ggml_vk_conv2d_direct_supported(const ggml_tensor * src0, const ggml
 }
 
 void ggml_vk_conv_2d(ggml_backend_vk_context * ctx, vk_context & subctx, const ggml_tensor * src0,
-                            const ggml_tensor * src1, ggml_tensor * dst) {
+                            const ggml_tensor * src1, ggml_tensor * dst, const struct ggml_cgraph * cgraph = nullptr, int node_idx = -1) {
     GGML_ASSERT(src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16);
     GGML_ASSERT(src1->type == GGML_TYPE_F32);
     GGML_ASSERT(dst->type == GGML_TYPE_F32);
@@ -12176,7 +12181,18 @@ void ggml_vk_conv_2d(ggml_backend_vk_context * ctx, vk_context & subctx, const g
     GGML_ASSERT(nb10 == sizeof(float));
     GGML_ASSERT(nb0 == sizeof(float));
 
-    if (ggml_vk_conv2d_direct_supported(src0, src1, dst)) {
+    // Fused bias epilogue: when the graph fused a following broadcast ADD,
+    // route through conv2d_mm with the bias buffer instead of the direct
+    // shader (which has no epilogue).
+    const ggml_tensor * bias = nullptr;
+    ggml_tensor * dst_final = dst;
+    if (ctx->num_additional_fused_ops == 1 && cgraph != nullptr && node_idx >= 0) {
+        const ggml_tensor * add = cgraph->nodes[node_idx + 1];
+        bias = add->src[0] == dst ? add->src[1] : add->src[0];
+        dst_final = const_cast<ggml_tensor *>(add);
+    }
+
+    if (!bias && ggml_vk_conv2d_direct_supported(src0, src1, dst)) {
         vk_op_conv2d_direct_push_constants p{};
         p.IW = static_cast<uint32_t>(ne10);
         p.IH = static_cast<uint32_t>(ne11);
@@ -12227,7 +12243,11 @@ void ggml_vk_conv_2d(ggml_backend_vk_context * ctx, vk_context & subctx, const g
     p.nb2 = static_cast<uint32_t>(nb2 / nb0);
     p.nb3 = static_cast<uint32_t>(nb3 / nb0);
 
-    ggml_vk_op_f32(ctx, subctx, src0, src1, nullptr, nullptr, dst, dst->op, std::move(p));
+    // Select the pipeline against the CONV tensor: get_pipeline reads the
+    // conv op_params (stride/pad/dilation) from dst, which the fused ADD
+    // tensor does not carry. dst_final is only the buffer actually written.
+    vk_pipeline pipeline = ggml_vk_op_get_pipeline(ctx, src0, src1, bias, dst, dst->op);
+    ggml_vk_op_f32(ctx, subctx, src0, src1, bias, nullptr, dst_final, dst->op, std::move(p), pipeline);
 }
 
 void ggml_vk_conv_3d(ggml_backend_vk_context * ctx, vk_context & subctx, const ggml_tensor * src0,
@@ -12938,7 +12958,7 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
         break;
     case GGML_OP_CONV_2D:
     case GGML_OP_CONV_TRANSPOSE_2D:
-        ggml_vk_conv_2d(ctx, compute_ctx, src0, src1, node);
+        ggml_vk_conv_2d(ctx, compute_ctx, src0, src1, node, cgraph, node_idx);
 
         break;
     case GGML_OP_CONV_3D:
@@ -13821,6 +13841,24 @@ static bool ggml_vk_mm_bias_eligible(const ggml_backend_vk_context * ctx, const 
                                                   (ggml_prec)mul->op_params[0], false) != nullptr;
 }
 
+// Eligibility for the conv2d_mm bias epilogue: scalar FP32 path only
+// (no coopmat/FP16 kernels, no direct-shader path), broadcast bias
+// [1,1,OC,1] contiguous and aligned.
+static bool ggml_vk_conv_bias_ok(ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph,
+                                 int node_idx) {
+    if (ggml_vk_conv2d_direct_enabled() || ctx->device->coopmat_support || ctx->device->coopmat2 ||
+        ctx->device->fp16) {
+        return false;
+    }
+    const ggml_tensor *conv = cgraph->nodes[node_idx];
+    const ggml_tensor *add  = cgraph->nodes[node_idx + 1];
+    const ggml_tensor *bias = add->src[0] == conv ? add->src[1] : add->src[0];
+    return conv->src[0]->type == GGML_TYPE_F32 && conv->src[1]->type == GGML_TYPE_F32 &&
+           conv->type == GGML_TYPE_F32 && bias->type == GGML_TYPE_F32 && ggml_is_contiguous(bias) &&
+           bias->ne[0] == 1 && bias->ne[1] == 1 && bias->ne[2] == conv->ne[2] && bias->ne[3] == 1 &&
+           get_misalign_bytes(ctx, bias) == 0;
+}
+
 bool ggml_vk_can_fuse(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx, std::initializer_list<enum ggml_op> ops) {
     if (ops.size() == 2 && ops.begin()[0] == GGML_OP_UNARY && ops.begin()[1] == GGML_OP_MUL) {
         return ggml_vk_can_fuse_unary_mul_pair(cgraph, node_idx);
@@ -14687,6 +14725,12 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
             } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_MUL_MAT, GGML_OP_ADD })) {
                 ctx->num_additional_fused_ops = 1;
                 fusion_string = "MUL_MAT_ADD";
+                op_srcs_fused_elementwise[0] = false;
+                op_srcs_fused_elementwise[1] = true;
+            } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_CONV_2D, GGML_OP_ADD }) &&
+                       ggml_vk_conv_bias_ok(ctx, cgraph, i)) {
+                ctx->num_additional_fused_ops = 1;
+                fusion_string = "CONV_2D_BIAS";
                 op_srcs_fused_elementwise[0] = false;
                 op_srcs_fused_elementwise[1] = true;
             } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_MUL_MAT_ID, GGML_OP_ADD_ID, GGML_OP_MUL })) {

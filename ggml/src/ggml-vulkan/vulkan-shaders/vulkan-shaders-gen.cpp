@@ -1186,6 +1186,11 @@ void process_shaders() {
                 std::string name = std::string(transpose ? "conv_transpose_2d": "conv2d")
                     + (a_f16 ? "_f16" : "") + "_f32";
                 string_to_spv(name + (unroll ? "_unroll" : ""), "conv2d_mm.comp", defines);
+                if (!transpose && !a_f16) {
+                    auto bias_defines = defines;
+                    bias_defines["BIAS_EPILOGUE"] = "1";
+                    string_to_spv(unroll ? "conv2d_bias_f32_unroll" : "conv2d_bias_f32", "conv2d_mm.comp", bias_defines);
+                }
 #if defined(GGML_VULKAN_COOPMAT2_GLSLC_SUPPORT)
                 if (unroll) {
                     auto cm2_defines = defines;
