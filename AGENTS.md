@@ -95,6 +95,7 @@ Test quirks:
   stitch` timings; in the tiled path `compute_ms` = submit time + event wait in wait/download),
   `UPSCALER_DAT_DEBUG=1` (DAT tensor dumps), `UPSCALER_PIPELINE_DEPTH=1..4`,
   `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile non-finite scan + fresh-graph retry when stitching),
+  `UPSCALER_FEATHER=0` (disable overlap feathering; legacy hard midpoint crop),
   `UPSCALER_NUM_THREADS=N` (CPU thread count).
 - **CPU thread count**: effective = `upscaler_set_num_threads()` > `UPSCALER_NUM_THREADS` env >
   `hardware_concurrency` (resolved by `upscaler_effective_num_threads()` in `backend_manager.cpp`).
@@ -127,7 +128,14 @@ Test quirks:
   for each distinct graph in the balanced grid (exact sum, shrink-to-fit loop); a linear
   `fixed + per_px*area` model from two small probes bounds the search (no full-image probe when
   it clearly cannot fit; strips can use tiles longer than the short side). Suggested
-  `pipeline_depth` is wired through `process_tiled()` (explicit > env > auto > 2).
+  `pipeline_depth` is wired through `process_tiled()` (explicit > env > auto > 2). Deliberately
+  **not** perf-probed: timing real computes at several tile sizes would make `suggest_tiling`
+  slow/side-effectful; largest-fitting tile + depth-by-tile-count is the heuristic.
+- Overlap stitching **feathers** (`tile_stitch.cpp`): tiles are stitched in row-major order, so
+  each writes its full extent and raised-cosine-blends (`wx*wy` in corners, 0 at its own edge →
+  1 past the overlap zone) against neighbours already in the output — all dtypes (F32/U8 inline,
+  F16 via the shared converters). `UPSCALER_FEATHER=0` restores the legacy hard midpoint crop.
+  Constant images stay exact under feathering (tested in `test_perf_items.py` item5/5b).
 
 ## Supported model architectures
 

@@ -236,16 +236,26 @@ estimate_memory(3840, 2160, 4, 512, 512, 32, 1)
 
 ## Seam Handling
 
-The library uses **weighted blending** in overlap regions:
+The library **feathers** overlap regions: each tile writes its full extent,
+and pixels in an overlap zone are blended with a raised-cosine weight based
+on distance from the tile's own edge (0 at the edge, trusting the neighbour;
+1 once past the overlap, trusting this tile). Corner zones fade with the
+product of the x/y weights. This replaces the old hard crop at the overlap
+midpoint, which left a visible seam where the two tiles' edge estimates
+disagreed.
 
 ```
 Tile 1: [==========]
 Tile 2:        [==========]
 Overlap:        [====]
-Blended:        [====]  (weighted average)
+Blended:        [====]  (raised-cosine weighted average)
 ```
 
-This is automatic - no user configuration needed.
+This is automatic when `tile_overlap > 0` - no user configuration needed.
+Set `UPSCALER_FEATHER=0` to restore the legacy hard midpoint crop. Note the
+blend happens against the already-stitched output, so larger overlaps give
+smoother (but not asymptotically better) seams: past the model's receptive
+field, extra overlap only adds redundant compute.
 
 ---
 

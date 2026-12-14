@@ -8,6 +8,69 @@
 
 #include "processing_internal.h"
 
+namespace
+{
+
+    // Feather blending works in normalized float space. FLOAT32 stores values
+    // as-is; UINT8 stores round(clamp(v*255)) (convert.cpp) so it decodes by
+    // /255; FLOAT16 goes through the shared converters to reuse their exact
+    // subnormal/rounding logic instead of duplicating it here.
+    float feather_load(const char *p, upscaler_dtype dtype)
+    {
+        switch (dtype)
+        {
+            case UPSCALER_DTYPE_FLOAT32:
+                return *(const float *)p;
+            case UPSCALER_DTYPE_UINT8:
+                return *(const uint8_t *)p / 255.0f;
+            case UPSCALER_DTYPE_FLOAT16:
+            {
+                float v = 0.0f;
+                upscaler_convert_input_to_float32(p, &v, 1, 1, 1, 1, dtype);
+                return v;
+            }
+            default:
+                return 0.0f;
+        }
+    }
+
+    void feather_store(char *p, float v, upscaler_dtype dtype)
+    {
+        switch (dtype)
+        {
+            case UPSCALER_DTYPE_FLOAT32:
+                *(float *)p = v;
+                break;
+            case UPSCALER_DTYPE_UINT8:
+            {
+                float q = v * 255.0f;
+                q = std::max(0.0f, std::min(255.0f, q));
+                *(uint8_t *)p = (uint8_t)(q + 0.5f);
+                break;
+            }
+            case UPSCALER_DTYPE_FLOAT16:
+                upscaler_convert_output_from_float32(&v, p, 1, 1, 1, 1, dtype);
+                break;
+            default:
+                break;
+        }
+    }
+
+    // Raised-cosine ramp across a feather zone: 0 at the tile edge (trust the
+    // neighbour, which is at its own far edge there) to 1 at the inner end of
+    // the overlap (this tile has seen `zone` pixels of context). Smooth
+    // derivative at both ends, so no seam kink at the zone boundaries.
+    float feather_ramp(int i, int zone)
+    {
+        if (zone <= 0)
+            return 1.0f;
+        float t = (i + 0.5f) / (float)zone;
+        t = std::max(0.0f, std::min(1.0f, t));
+        return 0.5f - 0.5f * std::cos(3.14159265358979323846f * t);
+    }
+
+} // namespace
+
 int upscaler_find_tile_graph_idx(struct upscaler_tile_graph **tile_graphs, int num_unique_sizes,
                                  int src_w, int src_h)
 {
@@ -151,7 +214,110 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
     int tx = tile_idx % state->geom->tiles_x;
     int ty = tile_idx / state->geom->tiles_x;
 
-    // Stitch tile to final output with overlap blending (same as sync version)
+    // Feathered stitch (default when overlap > 0; UPSCALER_FEATHER=0 selects
+    // the legacy hard midpoint crop below). Tiles are always stitched in
+    // row-major order (process_tiled's complete/batch/drain loops), so the
+    // left/top neighbours sharing a border with this tile are already in the
+    // output. Each tile therefore writes its FULL extent: on the left/top
+    // overlap zones it blends against the neighbour's values with a raised-
+    // cosine weight by distance from its own edge; on the right/bottom zones
+    // it writes plainly and the future neighbour blends over it the same
+    // way. Every output pixel ends up a convex combination of the tiles
+    // covering it -- no hard seam at the overlap midpoint, and constant
+    // images stay exactly constant. Corner zones get wx*wy, i.e. the
+    // diagonal tile fades in over the square both neighbours already blended.
+    const upscaler_tile_geometry *geom = state->geom;
+    const bool feather =
+        state->feather_overlap && geom->overlap > 0 && (geom->tiles_x > 1 || geom->tiles_y > 1);
+    if (feather)
+    {
+        double ft0 = upscaler_profile_now_ms();
+        int left_zone = 0;
+        int top_zone = 0;
+        if (tx > 0)
+        {
+            int prev_end =
+                std::min(geom->W, (tx - 1) * (geom->tile_w - geom->overlap) + geom->tile_w);
+            left_zone = std::max(0, std::min(dst_w, (prev_end - src_x) * geom->scale));
+        }
+        if (ty > 0)
+        {
+            int prev_end =
+                std::min(geom->H, (ty - 1) * (geom->tile_h - geom->overlap) + geom->tile_h);
+            top_zone = std::max(0, std::min(dst_h, (prev_end - src_y) * geom->scale));
+        }
+
+        const char *tile_bytes = (const char *)tile_output_data;
+        char *output_bytes = (char *)state->output;
+        const size_t es = state->output_element_size;
+        const int channels = geom->out_C;
+        const upscaler_dtype dtype = state->options->output_dtype;
+        const size_t pixel_bytes = (size_t)channels * es;
+
+        auto blend_pixel = [&](const char *src_px, char *dst_px, float w)
+        {
+            for (int c = 0; c < channels; c++)
+            {
+                const char *s = src_px + (size_t)c * es;
+                char *d = dst_px + (size_t)c * es;
+                float nv = feather_load(s, dtype);
+                float ov = feather_load(d, dtype);
+                feather_store(d, (1.0f - w) * ov + w * nv, dtype);
+            }
+        };
+
+        for (int n = 0; n < geom->N; n++)
+        {
+            for (int y = 0; y < dst_h; y++)
+            {
+                const float wy = (y < top_zone) ? feather_ramp(y, top_zone) : 1.0f;
+                const char *src_row = tile_bytes + ((size_t)n * dst_h + y) * dst_w * pixel_bytes;
+                char *dst_row =
+                    output_bytes +
+                    (((size_t)n * geom->out_H + dst_y + y) * geom->out_W + dst_x) * pixel_bytes;
+                if (wy >= 1.0f)
+                {
+                    // Interior row: blend only the left band, memcpy the rest.
+                    for (int x = 0; x < left_zone; x++)
+                    {
+                        float w = feather_ramp(x, left_zone);
+                        if (w >= 1.0f)
+                            memcpy(dst_row + (size_t)x * pixel_bytes,
+                                   src_row + (size_t)x * pixel_bytes, pixel_bytes);
+                        else
+                            blend_pixel(src_row + (size_t)x * pixel_bytes,
+                                        dst_row + (size_t)x * pixel_bytes, w);
+                    }
+                    memcpy(dst_row + (size_t)left_zone * pixel_bytes,
+                           src_row + (size_t)left_zone * pixel_bytes,
+                           (size_t)(dst_w - left_zone) * pixel_bytes);
+                }
+                else
+                {
+                    // Top band: blend against the tile above everywhere; the
+                    // left corner additionally fades by wx.
+                    for (int x = 0; x < dst_w; x++)
+                    {
+                        float wx = (x < left_zone) ? feather_ramp(x, left_zone) : 1.0f;
+                        float w = wx * wy;
+                        if (w >= 1.0f)
+                            memcpy(dst_row + (size_t)x * pixel_bytes,
+                                   src_row + (size_t)x * pixel_bytes, pixel_bytes);
+                        else
+                            blend_pixel(src_row + (size_t)x * pixel_bytes,
+                                        dst_row + (size_t)x * pixel_bytes, w);
+                    }
+                }
+            }
+        }
+        upscaler_profile_accum(&g_profile_data.stitch_ms, ft0);
+        free(nhwc_tile_output);
+        slot->output_ready = false; // Tile stitched: slot may be reused
+        return UPSCALER_SUCCESS;
+    }
+
+    // Legacy hard-crop stitch: each tile writes only its core (the part
+    // between overlap midpoints); kept for UPSCALER_FEATHER=0.
     int core_x_start = src_x;
     int core_y_start = src_y;
     int core_x_end = src_x + src_w;

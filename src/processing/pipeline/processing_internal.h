@@ -148,6 +148,10 @@ struct upscaler_tile_stitch_state
     size_t output_element_size;
     bool check_finite_output;
     bool *reported_non_finite_tile;
+    // Feather (cosine-blend) tile overlaps instead of the hard midpoint crop;
+    // set from UPSCALER_FEATHER (default on when overlap > 0) in
+    // process_tiled(). Requires row-major stitch order (see tile_stitch.cpp).
+    bool feather_overlap;
 };
 
 int upscaler_find_tile_graph_idx(struct upscaler_tile_graph **tile_graphs, int num_unique_sizes,

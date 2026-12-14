@@ -267,6 +267,11 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     stitch_state.output_element_size = output_element_size;
     stitch_state.check_finite_output = check_finite_output;
     stitch_state.reported_non_finite_tile = &reported_non_finite_tile;
+    {
+        const char *env_feather = getenv("UPSCALER_FEATHER");
+        stitch_state.feather_overlap =
+            overlap > 0 && !(env_feather && strcmp(env_feather, "0") == 0);
+    }
 
     int batch_size = slots[0].batch_size;
     if (batch_size > 1)
