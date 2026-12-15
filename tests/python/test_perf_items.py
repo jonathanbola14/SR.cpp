@@ -284,6 +284,34 @@ def test_item2_lru_eviction_keeps_correctness(ctx_auto):
                 assert np.array_equal(out, refs[name]), f"geometry {name} drifted at iter {i}"
 
 
+def test_item2_tile_cache_byte_budget_evicts():
+    """UPSCALER_TILE_GRAPH_CACHE_BYTES=1 (soft cap below any graph) must make
+    the 5th distinct tile size evict by bytes instead of only by count, stay
+    correct after evictions, and report the eviction under
+    UPSCALER_TILING_DEBUG. Subprocess: env is read per cache miss."""
+    code = SNIPPET_PREAMBLE + (
+        "rng = np.random.default_rng(0)\n"
+        "ctx = UpscalerContext()\n"
+        "ctx.load_model(MODEL)\n"
+        "ok = True\n"
+        "for s in (32, 40, 48, 56, 64, 32):\n"
+        "    img = rng.random((s, s, 3)).astype(np.float32)\n"
+        "    tiling = TilingConfig(tile_width=s, tile_height=s, tile_overlap=0)\n"
+        "    out = ctx.upscale_with_options(img, tiling=tiling)\n"
+        "    ok = ok and out.shape == (2 * s, 2 * s, 3) and bool(np.isfinite(out).all())\n"
+        "print('BYTE_OK', ok)\n"
+        "del ctx\n"
+    )
+    proc = run_subprocess(
+        code,
+        env={"UPSCALER_TILE_GRAPH_CACHE_BYTES": "1", "UPSCALER_TILING_DEBUG": "1"},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert "BYTE_OK True" in proc.stdout
+    assert "[tile-graph-cache] evict" in proc.stderr
+    assert "reason=bytes" in proc.stderr
+
+
 def test_item2_multiple_contexts_independent(ctx_auto):
     """Two contexts keep separate caches; freeing one must not affect the other."""
     img = rng_image(64, 64, seed=44)

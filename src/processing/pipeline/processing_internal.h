@@ -62,6 +62,9 @@ struct upscaler_tile_graph
     ggml_backend_buffer_t weight_buffer;
     struct ggml_gallocr *allocr;
     struct ggml_backend_event *event;
+    // Device bytes retained by this graph (gallocr arena + weight buffer);
+    // accounted against the tile-graph cache byte budget (tile_graph.cpp).
+    size_t cache_bytes;
     // Async pipeline: slot whose compute is currently queued on this graph
     // (graphs are shared between slots; see upscaler_async_slot_submit).
     struct upscaler_async_slot *busy_slot;

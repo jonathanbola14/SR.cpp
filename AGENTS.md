@@ -96,6 +96,7 @@ Test quirks:
   `UPSCALER_DAT_DEBUG=1` (DAT tensor dumps), `UPSCALER_PIPELINE_DEPTH=1..4`,
   `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile non-finite scan + fresh-graph retry when stitching),
   `UPSCALER_FEATHER=0` (disable overlap feathering; legacy hard midpoint crop),
+  `UPSCALER_TILE_GRAPH_CACHE_BYTES=N` (soft cap on retained tile-graph cache device bytes — gallocr arena + weight buffer per graph; `0` disables, default 512 MiB; never evicts the 3 most recently used graphs, so one call's working set always fits),
   `UPSCALER_TILING_PERF_PROBE=1` (opt-in: time candidate tiles in `suggest_tiling` and pick by throughput),
   `UPSCALER_NUM_THREADS=N` (CPU thread count).
 - **CPU thread count**: effective = `upscaler_set_num_threads()` > `UPSCALER_NUM_THREADS` env >

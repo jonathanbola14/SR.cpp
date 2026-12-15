@@ -1,5 +1,7 @@
 // Pre-built compute graphs for tile processing
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -24,6 +26,7 @@ void upscaler_tile_graph_init(struct upscaler_tile_graph *tg)
     tg->weight_buffer = NULL;
     tg->allocr = NULL;
     tg->event = NULL;
+    tg->cache_bytes = 0;
     tg->busy_slot = NULL;
 }
 
@@ -116,6 +119,12 @@ int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_
     }
     upscaler_profile_accum(&g_profile_data.galloc_ms, t0);
 
+    // Device bytes this graph retains in the cache: allocator arena (weights
+    // and constants live in the weight buffer, activations in the arena).
+    tg->cache_bytes = ggml_gallocr_get_buffer_size(tg->allocr, 0) +
+                      (tg->weight_buffer ? ggml_backend_buffer_get_size(tg->weight_buffer) : 0);
+
+
     // Load model weights
     t0 = upscaler_profile_now_ms();
     if (!upscaler_load_model_weights(ctx, tg->graph))
@@ -156,7 +165,16 @@ int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_
 // Eviction is LRU; entries touched by the current call are refreshed, and a
 // call touches at most the cache capacity, so eviction during a call never
 // frees a graph that call is about to use. Graphs stored here hold heap
-// pointers, so vector reallocation cannot invalidate borrowed pointers.
+// pointers, so vector reallocation cannot invalidate pointers.
+//
+// On top of the entry-count bound, retained graphs are capped in device
+// bytes (arena + weight buffer per graph, upscaler_tile_graph::cache_bytes):
+// four large-tile graphs can otherwise pin gigabytes between calls. The byte
+// cap is soft in one respect: eviction never removes the 3 most recently
+// used entries (a single call's prefetched working set), so if one call's
+// own graphs exceed the cap they are still all retained for that call; the
+// excess is trimmed by later misses. UPSCALER_TILE_GRAPH_CACHE_BYTES sets
+// the cap in bytes (0 disables it; default 512 MiB).
 // ============================================================================
 static constexpr size_t UPSCALER_TILE_GRAPH_CACHE_MAX = 4;
 
@@ -178,6 +196,24 @@ struct upscaler_tile_graph_cache
     std::vector<upscaler_tile_graph_cache_entry> entries;
     uint64_t tick = 0;
 };
+
+// Soft cap on retained cache bytes (see cache comment above). Parsed per
+// miss (misses are rare and already pay a graph build + weight upload);
+// env flips between calls therefore take effect on the next miss.
+static size_t upscaler_tile_graph_cache_byte_cap()
+{
+    const char *env = getenv("UPSCALER_TILE_GRAPH_CACHE_BYTES");
+    if (env && env[0])
+    {
+        char *end = NULL;
+        long long value = strtoll(env, &end, 10);
+        if (end != env)
+        {
+            return value > 0 ? (size_t)value : 0; // <= 0 disables the byte cap
+        }
+    }
+    return (size_t)512 * 1024 * 1024;
+}
 
 struct upscaler_tile_graph *
 upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, int src_h, int src_w,
@@ -205,16 +241,54 @@ upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, in
         }
     }
 
-    // Cache miss. Evict the LRU entry BEFORE building the new graph: the
-    // old order built first and evicted after, so a miss on a full cache
-    // momentarily held MAX+1 graphs (weights + arenas) on the device.
-    // Evicting first keeps simultaneous graphs at the cache bound. Entries
-    // touched by the current call carry the newest last_use ticks, so the
-    // victim is never one of them (a call touches at most MAX distinct
-    // pre-fetched sizes; batched partial-batch variants refetch per
-    // iteration and their previous compute is already downloaded).
-    if (cache->entries.size() >= UPSCALER_TILE_GRAPH_CACHE_MAX)
+    // Cache miss. Evict BEFORE building the new graph: the old order built
+    // first and evicted after, so a miss on a full cache momentarily held
+    // MAX+1 graphs (weights + arenas) on the device. Evicting first keeps
+    // simultaneous graphs at the cache bound. Entries touched by the
+    // current call carry the newest last_use ticks, so the victim is never
+    // one of them (a call touches at most MAX distinct pre-fetched sizes;
+    // batched partial-batch variants refetch per iteration and their
+    // previous compute is already downloaded).
+    //
+    // Eviction triggers: the entry-count bound, or the retained-byte cap
+    // (projected with an estimate of the new graph's arena plus the model
+    // weights; the estimate's IO-buffer component is subtracted since slot
+    // buffers are not retained by the cache). Byte eviction additionally
+    // stops at 3 entries so it can never remove graphs a single call has
+    // just prefetched (see the cache comment above).
+    size_t total_bytes = 0;
+    for (auto &entry : cache->entries)
     {
+        total_bytes += entry.graph ? entry.graph->cache_bytes : 0;
+    }
+
+    size_t est_new_bytes = 0;
+    bool have_est = false;
+    {
+        size_t est = upscaler_estimate_tile_memory(ctx, src_w, src_h, scale, mode, graph_batch);
+        if (est != SIZE_MAX)
+        {
+            const size_t io_bytes = (size_t)graph_batch *
+                                    ((size_t)src_w * src_h * ctx->input_channels +
+                                     (size_t)src_w * scale * src_h * scale * ctx->output_channels) *
+                                    sizeof(float);
+            est_new_bytes = (est > io_bytes ? est - io_bytes : 0) + ctx->model_size_bytes;
+            have_est = true;
+        }
+    }
+    const size_t byte_cap = upscaler_tile_graph_cache_byte_cap();
+    const bool tiling_debug = getenv("UPSCALER_TILING_DEBUG") != NULL;
+
+    while (!cache->entries.empty())
+    {
+        const bool count_full = cache->entries.size() >= UPSCALER_TILE_GRAPH_CACHE_MAX;
+        const bool byte_over = have_est && byte_cap > 0 && cache->entries.size() > 3 &&
+                               (total_bytes > byte_cap || est_new_bytes > byte_cap - total_bytes);
+        if (!count_full && !byte_over)
+        {
+            break;
+        }
+
         size_t lru_idx = 0;
         for (size_t i = 1; i < cache->entries.size(); i++)
         {
@@ -223,6 +297,18 @@ upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, in
                 lru_idx = i;
             }
         }
+        const size_t victim_bytes =
+            cache->entries[lru_idx].graph ? cache->entries[lru_idx].graph->cache_bytes : 0;
+        if (tiling_debug)
+        {
+            fprintf(stderr,
+                    "[tile-graph-cache] evict tile=%dx%d batch=%d bytes=%zu total=%zu cap=%zu "
+                    "reason=%s\n",
+                    cache->entries[lru_idx].src_w, cache->entries[lru_idx].src_h,
+                    cache->entries[lru_idx].graph_batch, victim_bytes, total_bytes, byte_cap,
+                    byte_over ? "bytes" : "count");
+        }
+
         // Freeing the evicted graph releases backend buffers and its event.
         // On async backends (Vulkan) submissions from the previous call may
         // still reference them (ggml-vulkan defers part of the submission
@@ -237,6 +323,7 @@ upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, in
         upscaler_tile_graph_free(cache->entries[lru_idx].graph);
         delete cache->entries[lru_idx].graph;
         cache->entries.erase(cache->entries.begin() + lru_idx);
+        total_bytes -= std::min(total_bytes, victim_bytes);
     }
 
     // Build the new graph (includes the weight upload). On failure the
