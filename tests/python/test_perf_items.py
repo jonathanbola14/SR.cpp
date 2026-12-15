@@ -696,6 +696,67 @@ def test_item5_constant_uint8_preserved_exactly(ctx_auto, value):
     assert int(out.max()) == value
 
 
+def test_item5_tiled_dtype_conversions_match_float_path(ctx_auto):
+    """Tiled UINT8/FLOAT16 inputs are converted per tile row and outputs in
+    row bands; both must match the equivalent tiled FLOAT32 path (within
+    quantization), including the batched re-extraction path."""
+    imgf = rng_image(70, 90, seed=71)  # odd geometry: edge/corner tiles
+    ref = run_tiled(ctx_auto, imgf)
+
+    imgu = (imgf * 255).astype(np.uint8)
+    ref_u8 = run_tiled(ctx_auto, imgu.astype(np.float32) / 255.0)
+    # Per-tile-row UINT8 input conversion must be exact: UINT8-in/FLOAT32-out
+    # tiled equals the FLOAT32 path on the dequantized input.
+    out_u8in_f32out = run_tiled(
+        ctx_auto,
+        imgu,
+        input_dtype=upscaler.DataType.UINT8,
+        output_dtype=upscaler.DataType.FLOAT32,
+    )
+    assert np.allclose(out_u8in_f32out, ref_u8, atol=1e-6)
+
+    out_u8 = run_tiled(
+        ctx_auto,
+        imgu,
+        input_dtype=upscaler.DataType.UINT8,
+        output_dtype=upscaler.DataType.UINT8,
+    )
+    assert out_u8.dtype == np.uint8
+    # Feathering blends in the stored (quantized) dtype space, so border
+    # pixels can deviate from the float path by more than one quantization
+    # level where tile values clip at 0/255 (pre-existing semantics; with
+    # UPSCALER_FEATHER=0 the max deviation is <= 0.5 level). Assert the
+    # distribution instead: p99 within 2 levels, small mean.
+    dequantized = np.clip(ref_u8, 0, 1) * 255
+    diff = np.abs(out_u8.astype(np.float32) - dequantized)
+    assert np.percentile(diff, 99) <= 2
+    assert diff.mean() <= 1.0
+
+    out_u8_batched = run_tiled(
+        ctx_auto,
+        imgu,
+        batch_size=2,
+        input_dtype=upscaler.DataType.UINT8,
+        output_dtype=upscaler.DataType.UINT8,
+    )
+    assert np.array_equal(out_u8_batched, out_u8), "batched U8 re-extraction diverged"
+
+    img16 = imgf.astype(np.float16)
+    out16 = run_tiled(
+        ctx_auto,
+        img16,
+        input_dtype=upscaler.DataType.FLOAT16,
+        output_dtype=upscaler.DataType.FLOAT16,
+    )
+    if out16.dtype == np.uint16:
+        # pybind11 exposes FLOAT16 output as raw uint16 bits (pre-existing
+        # binding quirk in pybind11/src/context.cpp); reinterpret them.
+        out16 = out16.view(np.float16)
+    assert out16.dtype == np.float16
+    assert np.isfinite(out16.astype(np.float32)).all()
+    assert np.allclose(out16.astype(np.float32), ref, atol=2e-2)
+
+
 def test_item5_single_tile_retention_matches_batched(ctx_auto):
     """batch_size=1 retains the NHWC tile in the slot (no re-extraction);
     batch_size>1 re-extracts per tile. Both paths must agree exactly."""

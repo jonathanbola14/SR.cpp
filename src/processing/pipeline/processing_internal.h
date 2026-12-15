@@ -133,7 +133,12 @@ struct upscaler_tile_geometry
     int out_W;
     int out_H;
     int out_C;
+    // Exactly one of these is set: float_input for FLOAT32 sources, or
+    // source_input+input_dtype for converted sources (converted per tile row
+    // at extraction time instead of materializing a full-frame float copy).
     const float *float_input;
+    const void *source_input;
+    upscaler_dtype input_dtype;
 };
 
 struct upscaler_tile_stitch_state
@@ -157,7 +162,8 @@ struct upscaler_tile_stitch_state
 int upscaler_find_tile_graph_idx(struct upscaler_tile_graph **tile_graphs, int num_unique_sizes,
                                  int src_w, int src_h);
 // Computes tile src/dst coordinates; when tile_input is non-NULL also extracts
-// the tile's NHWC rows from geom->float_input into it.
+// the tile's NHWC rows from geom->float_input, or converts them row by row
+// from geom->source_input (geom->input_dtype) for non-FLOAT32 sources.
 void upscaler_prepare_tile(const struct upscaler_tile_geometry *geom, int tile_idx,
                            float *tile_input, int *out_src_x, int *out_src_y, int *out_src_w,
                            int *out_src_h, int *out_dst_x, int *out_dst_y, int *out_dst_w,

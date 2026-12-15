@@ -103,7 +103,10 @@ void upscaler_prepare_tile(const struct upscaler_tile_geometry *geom, int tile_i
     // Extract tile from input (NHWC format) - only if tile_input is not null.
     // In NHWC a tile row is a contiguous segment of an input row, so this is
     // one memcpy per row instead of per-element/per-channel scalar copies.
-    if (tile_input)
+    // Non-FLOAT32 sources are converted one row at a time (each row is a
+    // contiguous (1,1,src_w,C) buffer), so no full-frame float copy of the
+    // input is ever materialized on the tiled path.
+    if (tile_input && geom->float_input)
     {
         const size_t row_bytes = (size_t)*out_src_w * geom->C * sizeof(float);
         for (int n = 0; n < geom->N; n++)
@@ -117,6 +120,28 @@ void upscaler_prepare_tile(const struct upscaler_tile_geometry *geom, int tile_i
                 float *dst_row =
                     tile_input + (((size_t)n * (*out_src_h) + (size_t)y) * (*out_src_w)) * geom->C;
                 memcpy(dst_row, src_row, row_bytes);
+            }
+        }
+    }
+    else if (tile_input && geom->source_input)
+    {
+        const size_t elem_size = geom->input_dtype == UPSCALER_DTYPE_FLOAT16 ? sizeof(uint16_t)
+                                 : geom->input_dtype == UPSCALER_DTYPE_UINT8 ? sizeof(uint8_t)
+                                                                             : sizeof(float);
+        const char *source_bytes = (const char *)geom->source_input;
+        for (int n = 0; n < geom->N; n++)
+        {
+            for (int y = 0; y < *out_src_h; y++)
+            {
+                const size_t src_offset =
+                    (((size_t)n * geom->H + (size_t)(*out_src_y + y)) * geom->W +
+                     (size_t)*out_src_x) *
+                    geom->C;
+                const void *src_row = source_bytes + src_offset * elem_size;
+                float *dst_row =
+                    tile_input + (((size_t)n * (*out_src_h) + (size_t)y) * (*out_src_w)) * geom->C;
+                upscaler_convert_input_to_float32(src_row, dst_row, 1, 1, *out_src_w, geom->C,
+                                                  geom->input_dtype);
             }
         }
     }

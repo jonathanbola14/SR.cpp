@@ -87,21 +87,12 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     int tiles_y = covered_tiles(H, tile_h, overlap);
     size_t total_tiles = (size_t)tiles_x * tiles_y;
 
-    const float *float_input = (const float *)input;
-    float *converted_input = NULL;
-    if (options->input_dtype != UPSCALER_DTYPE_FLOAT32)
-    {
-        size_t input_count = (size_t)N * H * W * C;
-        converted_input = (float *)malloc(input_count * sizeof(float));
-        if (!converted_input)
-        {
-            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                               "Failed to allocate converted input buffer");
-            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-        }
-        upscaler_convert_input_to_float32(input, converted_input, N, H, W, C, options->input_dtype);
-        float_input = converted_input;
-    }
+    // Non-FLOAT32 inputs are converted per tile row at extraction time
+    // (tile_stitch.cpp: upscaler_prepare_tile), so no full-frame float copy
+    // of the input is materialized here.
+    const float *float_input =
+        options->input_dtype == UPSCALER_DTYPE_FLOAT32 ? (const float *)input : NULL;
+    const void *source_input = float_input ? NULL : input;
 
     // Allocate temporary buffers for tile processing
     size_t tile_input_count = (size_t)N * tile_w * tile_h * C;
@@ -189,7 +180,6 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
             graph_batch_size, &result);
         if (!tile_graphs[i] || result != UPSCALER_SUCCESS)
         {
-            free(converted_input);
             return result != UPSCALER_SUCCESS ? result : UPSCALER_ERROR_GRAPH_BUILD_FAILED;
         }
     }
@@ -199,7 +189,6 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         (struct upscaler_async_slot *)calloc(pipeline_depth, sizeof(struct upscaler_async_slot));
     if (!slots)
     {
-        free(converted_input);
         upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
                            "Failed to allocate async slots");
         return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
@@ -223,7 +212,6 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         for (int i = 0; i < pipeline_depth; i++)
             upscaler_async_slot_free(&slots[i]);
         free(slots);
-        free(converted_input);
         free(tile_input);
         free(converted_tile_output);
         upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
@@ -261,6 +249,8 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     tile_geom.out_H = out_H;
     tile_geom.out_C = out_C;
     tile_geom.float_input = float_input;
+    tile_geom.source_input = source_input;
+    tile_geom.input_dtype = options->input_dtype;
 
     upscaler_tile_stitch_state stitch_state{};
     stitch_state.ctx = ctx;
@@ -544,7 +534,6 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     }
     free(slots);
     // Tile graphs are owned by the context cache; do not free them here.
-    free(converted_input);
     free(tile_input);
     free(converted_tile_output);
 
