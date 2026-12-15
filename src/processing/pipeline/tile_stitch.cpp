@@ -152,6 +152,7 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
                          int dst_w, int dst_h)
 {
     struct upscaler_async_slot *slot = &state->slots[slot_idx];
+    const upscaler_tile_geometry *geom = state->geom;
 
     // Download output from GPU
     int wait_result = upscaler_async_slot_wait_and_download(slot, state->ctx);
@@ -181,13 +182,7 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
         ggml_nelements(slot->graph->output_tensor) / slot->graph->output_tensor->ne[3];
     const float *ggml_tile_output =
         static_cast<const float *>(slot->output_buffer) + batch_idx * tile_output_elements;
-    size_t tile_output_bytes =
-        (size_t)state->geom->N * dst_h * dst_w * state->geom->out_C * sizeof(float);
-    float *nhwc_tile_output = (float *)malloc(tile_output_bytes);
-    if (!nhwc_tile_output)
-    {
-        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-    }
+
     // Batched slots only retained the last tile's input, so re-extract this
     // tile. Single-tile slots already hold their tile in input_buffer (see
     // upscaler_async_slot_submit) and src_*/dst_* params are already set.
@@ -196,48 +191,9 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
         upscaler_prepare_tile(state->geom, tile_idx, slot->input_buffer, &src_x, &src_y, &src_w,
                               &src_h, &dst_x, &dst_y, &dst_w, &dst_h);
     }
-    bool finite_output = !state->check_finite_output ||
-                         std::all_of(ggml_tile_output, ggml_tile_output + tile_output_elements,
-                                     [](float value) { return std::isfinite(value); });
-    if (finite_output)
-    {
-        if (!upscaler_store_model_output(state->ctx, slot->graph->output_tensor, ggml_tile_output,
-                                         slot->input_buffer, state->geom->N, src_h, src_w,
-                                         state->geom->C, dst_h, dst_w, nhwc_tile_output))
-        {
-            free(nhwc_tile_output);
-            return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
-        }
-    }
-    else
-    {
-        if (!*state->reported_non_finite_tile)
-        {
-            fprintf(stderr,
-                    "Tiled graph produced non-finite output; retrying tiles with fresh graphs.\n");
-            *state->reported_non_finite_tile = true;
-        }
-        int retry_result = upscaler_process_ex(state->ctx, slot->input_buffer, state->geom->N,
-                                               src_h, src_w, state->geom->C, nhwc_tile_output,
-                                               dst_h, dst_w, state->options->scale_mode);
-        if (retry_result != UPSCALER_SUCCESS)
-        {
-            free(nhwc_tile_output);
-            return retry_result;
-        }
-    }
 
-    void *tile_output_data = nhwc_tile_output;
-    if (state->converted_tile_output)
-    {
-        upscaler_convert_output_from_float32(nhwc_tile_output, state->converted_tile_output,
-                                             state->geom->N, dst_h, dst_w, state->geom->out_C,
-                                             state->options->output_dtype);
-        tile_output_data = state->converted_tile_output;
-    }
-
-    int tx = tile_idx % state->geom->tiles_x;
-    int ty = tile_idx / state->geom->tiles_x;
+    const int tx = tile_idx % geom->tiles_x;
+    const int ty = tile_idx / geom->tiles_x;
 
     // Feathered stitch (default when overlap > 0; UPSCALER_FEATHER=0 selects
     // the legacy hard midpoint crop below). Tiles are always stitched in
@@ -251,14 +207,12 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
     // covering it -- no hard seam at the overlap midpoint, and constant
     // images stay exactly constant. Corner zones get wx*wy, i.e. the
     // diagonal tile fades in over the square both neighbours already blended.
-    const upscaler_tile_geometry *geom = state->geom;
     const bool feather =
         state->feather_overlap && geom->overlap > 0 && (geom->tiles_x > 1 || geom->tiles_y > 1);
+    int left_zone = 0;
+    int top_zone = 0;
     if (feather)
     {
-        double ft0 = upscaler_profile_now_ms();
-        int left_zone = 0;
-        int top_zone = 0;
         if (tx > 0)
         {
             int prev_end =
@@ -271,146 +225,272 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
                 std::min(geom->H, (ty - 1) * (geom->tile_h - geom->overlap) + geom->tile_h);
             top_zone = std::max(0, std::min(dst_h, (prev_end - src_y) * geom->scale));
         }
+    }
 
-        const char *tile_bytes = (const char *)tile_output_data;
-        char *output_bytes = (char *)state->output;
-        const size_t es = state->output_element_size;
-        const int channels = geom->out_C;
-        const upscaler_dtype dtype = state->options->output_dtype;
-        const size_t pixel_bytes = (size_t)channels * es;
+    // Legacy hard-crop core (UPSCALER_FEATHER=0): each tile writes only the
+    // part between overlap midpoints.
+    int core_tile_x_start = 0;
+    int core_tile_y_start = 0;
+    int core_tile_x_end = dst_w;
+    int core_tile_y_end = dst_h;
+    if (!feather)
+    {
+        int core_x_start = src_x;
+        int core_y_start = src_y;
+        int core_x_end = src_x + src_w;
+        int core_y_end = src_y + src_h;
 
-        auto blend_pixel = [&](const char *src_px, char *dst_px, float w)
+        if (tx > 0)
         {
-            for (int c = 0; c < channels; c++)
+            int prev_x = (tx - 1) * (geom->tile_w - geom->overlap);
+            int prev_end = std::min(geom->W, prev_x + geom->tile_w);
+            core_x_start = (prev_end + src_x) / 2;
+        }
+        if (ty > 0)
+        {
+            int prev_y = (ty - 1) * (geom->tile_h - geom->overlap);
+            int prev_end = std::min(geom->H, prev_y + geom->tile_h);
+            core_y_start = (prev_end + src_y) / 2;
+        }
+        if (tx + 1 < geom->tiles_x)
+        {
+            int next_x = (tx + 1) * (geom->tile_w - geom->overlap);
+            core_x_end = (core_x_end + next_x) / 2;
+        }
+        if (ty + 1 < geom->tiles_y)
+        {
+            int next_y = (ty + 1) * (geom->tile_h - geom->overlap);
+            core_y_end = (core_y_end + next_y) / 2;
+        }
+
+        core_tile_x_start = std::max(0, std::min((core_x_start - src_x) * geom->scale, dst_w));
+        core_tile_y_start = std::max(0, std::min((core_y_start - src_y) * geom->scale, dst_h));
+        core_tile_x_end = std::max(0, std::min((core_x_end - src_x) * geom->scale, dst_w));
+        core_tile_y_end = std::max(0, std::min((core_y_end - src_y) * geom->scale, dst_h));
+
+        if (core_tile_x_start >= core_tile_x_end || core_tile_y_start >= core_tile_y_end)
+        {
+            slot->output_ready = false; // Tile stitched (empty core): slot is free
+            return UPSCALER_SUCCESS;
+        }
+    }
+
+    const bool finite_output =
+        !state->check_finite_output ||
+        std::all_of(ggml_tile_output, ggml_tile_output + tile_output_elements,
+                    [](float value) { return std::isfinite(value); });
+
+    // Banded conversion/stitch: the tile output is converted and stitched in
+    // row bands (~4 MiB of float per band, aligned to whole packed rows) so
+    // no full-tile NHWC buffer (plus a second full-tile buffer for non-F32
+    // output dtypes) is materialized per tile. The finite-check retry below
+    // is the only path that still allocates a full tile, and it is rare.
+    const upscaler_dtype dtype = state->options->output_dtype;
+    const size_t es = state->output_element_size;
+    const int channels = geom->out_C;
+    struct ggml_tensor *out_tensor = slot->graph->output_tensor;
+    const bool direct_layout = (int)out_tensor->ne[0] == dst_w && (int)out_tensor->ne[1] == dst_h &&
+                               (int)out_tensor->ne[2] == channels;
+    const int row_scale = direct_layout ? 1 : std::max(1, geom->scale);
+    constexpr size_t kBandTargetBytes = (size_t)4 * 1024 * 1024;
+    const size_t band_row_bytes = (size_t)std::max(1, dst_w) * (size_t)std::max(1, channels) *
+                                  sizeof(float) * (size_t)std::max(1, geom->N);
+    int band_rows = (int)std::max<size_t>(1, kBandTargetBytes / band_row_bytes);
+    if (band_rows < row_scale)
+    {
+        band_rows = row_scale;
+    }
+    else if (row_scale > 1)
+    {
+        band_rows = ((band_rows + row_scale - 1) / row_scale) * row_scale;
+    }
+    band_rows = std::min(band_rows, dst_h);
+    if (band_rows < 1)
+        band_rows = 1;
+
+    float *float_band =
+        (float *)malloc((size_t)geom->N * band_rows * dst_w * channels * sizeof(float));
+    char *converted_band = dtype != UPSCALER_DTYPE_FLOAT32
+                               ? (char *)malloc((size_t)geom->N * band_rows * dst_w * channels * es)
+                               : NULL;
+    float *retry_full = NULL;
+    auto free_bands = [&]()
+    {
+        free(float_band);
+        free(converted_band);
+        free(retry_full);
+    };
+    if (!float_band || (dtype != UPSCALER_DTYPE_FLOAT32 && !converted_band))
+    {
+        free_bands();
+        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
+    if (!finite_output)
+    {
+        if (!*state->reported_non_finite_tile)
+        {
+            fprintf(stderr,
+                    "Tiled graph produced non-finite output; retrying tiles with fresh graphs.\n");
+            *state->reported_non_finite_tile = true;
+        }
+        const size_t tile_output_bytes = (size_t)geom->N * dst_h * dst_w * channels * sizeof(float);
+        retry_full = (float *)malloc(tile_output_bytes);
+        if (!retry_full)
+        {
+            free_bands();
+            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+        int retry_result =
+            upscaler_process_ex(state->ctx, slot->input_buffer, geom->N, src_h, src_w, geom->C,
+                                retry_full, dst_h, dst_w, state->options->scale_mode);
+        if (retry_result != UPSCALER_SUCCESS)
+        {
+            free_bands();
+            return retry_result;
+        }
+    }
+
+    const size_t pixel_bytes = (size_t)channels * es;
+    char *output_bytes = (char *)state->output;
+    auto blend_pixel = [&](const char *src_px, char *dst_px, float w)
+    {
+        for (int c = 0; c < channels; c++)
+        {
+            const char *s = src_px + (size_t)c * es;
+            char *d = dst_px + (size_t)c * es;
+            float nv = feather_load(s, dtype);
+            float ov = feather_load(d, dtype);
+            feather_store(d, (1.0f - w) * ov + w * nv, dtype);
+        }
+    };
+
+    double t0 = upscaler_profile_now_ms();
+    for (int band_y = 0; band_y < dst_h; band_y += band_rows)
+    {
+        const int cur_rows = std::min(band_rows, dst_h - band_y);
+        char *band_ptr = NULL;
+
+        if (finite_output)
+        {
+            if (!upscaler_store_model_output_band(
+                    state->ctx, out_tensor, ggml_tile_output, slot->input_buffer, geom->N, src_h,
+                    src_w, geom->C, dst_h, dst_w, float_band, band_y, cur_rows))
             {
-                const char *s = src_px + (size_t)c * es;
-                char *d = dst_px + (size_t)c * es;
-                float nv = feather_load(s, dtype);
-                float ov = feather_load(d, dtype);
-                feather_store(d, (1.0f - w) * ov + w * nv, dtype);
+                upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
+                free_bands();
+                return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
             }
-        };
-
-        for (int n = 0; n < geom->N; n++)
-        {
-            for (int y = 0; y < dst_h; y++)
+            if (converted_band)
             {
-                const float wy = (y < top_zone) ? feather_ramp(y, top_zone) : 1.0f;
-                const char *src_row = tile_bytes + ((size_t)n * dst_h + y) * dst_w * pixel_bytes;
-                char *dst_row =
-                    output_bytes +
-                    (((size_t)n * geom->out_H + dst_y + y) * geom->out_W + dst_x) * pixel_bytes;
-                if (wy >= 1.0f)
+                upscaler_convert_output_from_float32(float_band, converted_band, geom->N, cur_rows,
+                                                     dst_w, channels, dtype);
+                band_ptr = converted_band;
+            }
+            else
+            {
+                band_ptr = (char *)float_band;
+            }
+        }
+        else
+        {
+            // Materialize this band from the retry's full-tile float output.
+            char *dst_band = converted_band ? converted_band : (char *)float_band;
+            for (int n = 0; n < geom->N; n++)
+            {
+                const float *src_slice =
+                    retry_full + (((size_t)n * dst_h + band_y) * dst_w) * channels;
+                if (converted_band)
                 {
-                    // Interior row: blend only the left band, memcpy the rest.
-                    for (int x = 0; x < left_zone; x++)
-                    {
-                        float w = feather_ramp(x, left_zone);
-                        if (w >= 1.0f)
-                            memcpy(dst_row + (size_t)x * pixel_bytes,
-                                   src_row + (size_t)x * pixel_bytes, pixel_bytes);
-                        else
-                            blend_pixel(src_row + (size_t)x * pixel_bytes,
-                                        dst_row + (size_t)x * pixel_bytes, w);
-                    }
-                    memcpy(dst_row + (size_t)left_zone * pixel_bytes,
-                           src_row + (size_t)left_zone * pixel_bytes,
-                           (size_t)(dst_w - left_zone) * pixel_bytes);
+                    upscaler_convert_output_from_float32(
+                        src_slice, converted_band + (size_t)n * cur_rows * dst_w * channels * es, 1,
+                        cur_rows, dst_w, channels, dtype);
                 }
                 else
                 {
-                    // Top band: blend against the tile above everywhere; the
-                    // left corner additionally fades by wx.
-                    for (int x = 0; x < dst_w; x++)
+                    memcpy(float_band + (size_t)n * cur_rows * dst_w * channels, src_slice,
+                           (size_t)cur_rows * dst_w * channels * sizeof(float));
+                }
+            }
+            band_ptr = dst_band;
+        }
+
+        if (feather)
+        {
+            for (int n = 0; n < geom->N; n++)
+            {
+                for (int y = 0; y < cur_rows; y++)
+                {
+                    const int gy = band_y + y;
+                    const float wy = (gy < top_zone) ? feather_ramp(gy, top_zone) : 1.0f;
+                    const char *src_row =
+                        band_ptr + ((size_t)n * cur_rows + y) * dst_w * pixel_bytes;
+                    char *dst_row = output_bytes +
+                                    (((size_t)n * geom->out_H + dst_y + gy) * geom->out_W + dst_x) *
+                                        pixel_bytes;
+                    if (wy >= 1.0f)
                     {
-                        float wx = (x < left_zone) ? feather_ramp(x, left_zone) : 1.0f;
-                        float w = wx * wy;
-                        if (w >= 1.0f)
-                            memcpy(dst_row + (size_t)x * pixel_bytes,
-                                   src_row + (size_t)x * pixel_bytes, pixel_bytes);
-                        else
-                            blend_pixel(src_row + (size_t)x * pixel_bytes,
-                                        dst_row + (size_t)x * pixel_bytes, w);
+                        // Interior row: blend only the left band, memcpy the rest.
+                        for (int x = 0; x < left_zone; x++)
+                        {
+                            float w = feather_ramp(x, left_zone);
+                            if (w >= 1.0f)
+                                memcpy(dst_row + (size_t)x * pixel_bytes,
+                                       src_row + (size_t)x * pixel_bytes, pixel_bytes);
+                            else
+                                blend_pixel(src_row + (size_t)x * pixel_bytes,
+                                            dst_row + (size_t)x * pixel_bytes, w);
+                        }
+                        memcpy(dst_row + (size_t)left_zone * pixel_bytes,
+                               src_row + (size_t)left_zone * pixel_bytes,
+                               (size_t)(dst_w - left_zone) * pixel_bytes);
+                    }
+                    else
+                    {
+                        // Top band: blend against the tile above everywhere; the
+                        // left corner additionally fades by wx.
+                        for (int x = 0; x < dst_w; x++)
+                        {
+                            float wx = (x < left_zone) ? feather_ramp(x, left_zone) : 1.0f;
+                            float w = wx * wy;
+                            if (w >= 1.0f)
+                                memcpy(dst_row + (size_t)x * pixel_bytes,
+                                       src_row + (size_t)x * pixel_bytes, pixel_bytes);
+                            else
+                                blend_pixel(src_row + (size_t)x * pixel_bytes,
+                                            dst_row + (size_t)x * pixel_bytes, w);
+                        }
                     }
                 }
             }
         }
-        upscaler_profile_accum(&g_profile_data.stitch_ms, ft0);
-        free(nhwc_tile_output);
-        slot->output_ready = false; // Tile stitched: slot may be reused
-        return UPSCALER_SUCCESS;
-    }
-
-    // Legacy hard-crop stitch: each tile writes only its core (the part
-    // between overlap midpoints); kept for UPSCALER_FEATHER=0.
-    int core_x_start = src_x;
-    int core_y_start = src_y;
-    int core_x_end = src_x + src_w;
-    int core_y_end = src_y + src_h;
-
-    if (tx > 0)
-    {
-        int prev_x = (tx - 1) * (state->geom->tile_w - state->geom->overlap);
-        int prev_end = std::min(state->geom->W, prev_x + state->geom->tile_w);
-        core_x_start = (prev_end + src_x) / 2;
-    }
-    if (ty > 0)
-    {
-        int prev_y = (ty - 1) * (state->geom->tile_h - state->geom->overlap);
-        int prev_end = std::min(state->geom->H, prev_y + state->geom->tile_h);
-        core_y_start = (prev_end + src_y) / 2;
-    }
-    if (tx + 1 < state->geom->tiles_x)
-    {
-        int next_x = (tx + 1) * (state->geom->tile_w - state->geom->overlap);
-        core_x_end = (core_x_end + next_x) / 2;
-    }
-    if (ty + 1 < state->geom->tiles_y)
-    {
-        int next_y = (ty + 1) * (state->geom->tile_h - state->geom->overlap);
-        core_y_end = (core_y_end + next_y) / 2;
-    }
-
-    int core_tile_x_start =
-        std::max(0, std::min((core_x_start - src_x) * state->geom->scale, dst_w));
-    int core_tile_y_start =
-        std::max(0, std::min((core_y_start - src_y) * state->geom->scale, dst_h));
-    int core_tile_x_end = std::max(0, std::min((core_x_end - src_x) * state->geom->scale, dst_w));
-    int core_tile_y_end = std::max(0, std::min((core_y_end - src_y) * state->geom->scale, dst_h));
-
-    if (core_tile_x_start >= core_tile_x_end || core_tile_y_start >= core_tile_y_end)
-    {
-        free(nhwc_tile_output);
-        slot->output_ready = false; // Tile stitched (empty core): slot is free
-        return UPSCALER_SUCCESS;
-    }
-
-    // Profile stitch (dtype conversion + memcpy)
-    double t0 = upscaler_profile_now_ms();
-    const char *tile_bytes = (const char *)tile_output_data;
-    char *output_bytes = (char *)state->output;
-
-    // The core region is rectangular and both buffers are NHWC, so copy one
-    // contiguous span per row instead of one memcpy per pixel.
-    const size_t row_bytes = (size_t)(core_tile_x_end - core_tile_x_start) * state->geom->out_C *
-                             state->output_element_size;
-    for (int n = 0; n < state->geom->N; n++)
-    {
-        for (int y = core_tile_y_start; y < core_tile_y_end; y++)
+        else
         {
-            const char *src_row =
-                tile_bytes + (((size_t)n * dst_h + y) * dst_w + core_tile_x_start) *
-                                 state->geom->out_C * state->output_element_size;
-            char *dst_row =
-                output_bytes + (((size_t)n * state->geom->out_H + dst_y + y) * state->geom->out_W +
-                                dst_x + core_tile_x_start) *
-                                   state->geom->out_C * state->output_element_size;
-            memcpy(dst_row, src_row, row_bytes);
+            // Hard-crop core rows intersecting this band; both buffers are
+            // NHWC, so copy one contiguous span per row.
+            const int gy_begin = std::max(band_y, core_tile_y_start);
+            const int gy_end = std::min(band_y + cur_rows, core_tile_y_end);
+            const size_t row_bytes = (size_t)(core_tile_x_end - core_tile_x_start) * pixel_bytes;
+            for (int n = 0; n < geom->N; n++)
+            {
+                for (int gy = gy_begin; gy < gy_end; gy++)
+                {
+                    const int y = gy - band_y;
+                    const char *src_row =
+                        band_ptr +
+                        (((size_t)n * cur_rows + y) * dst_w + core_tile_x_start) * pixel_bytes;
+                    char *dst_row =
+                        output_bytes + (((size_t)n * geom->out_H + dst_y + gy) * geom->out_W +
+                                        dst_x + core_tile_x_start) *
+                                           pixel_bytes;
+                    memcpy(dst_row, src_row, row_bytes);
+                }
+            }
         }
     }
     upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
-    free(nhwc_tile_output);
-    slot->output_ready = false; // Tile stitched: slot may be reused
 
+    free_bands();
+    slot->output_ready = false; // Tile stitched: slot may be reused
     return UPSCALER_SUCCESS;
 }

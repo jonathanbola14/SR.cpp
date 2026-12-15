@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "graph_builders.h"
+#include "../../src/processing/pipeline/processing_internal.h"
 #include "upscaler.h"
 
 // Test basic API without model (should fail gracefully)
@@ -522,6 +523,97 @@ static void test_depthwise_conv_equivalence()
     printf("test_depthwise_conv_equivalence: PASSED\n");
 }
 
+// The banded output store used by tiled stitching must reproduce exactly
+// the corresponding rows of the full-tile store, for both layouts the
+// builders emit: direct (ggml NCHW -> NHWC, interpolation graphs) and
+// packed (C*scale^2 channels + pixel shuffle + input residual, SR
+// builders), across aligned and unaligned bands, batch sizes and scales.
+void test_store_model_output_band_equivalence()
+{
+    struct BandCase
+    {
+        int N, H, W, C, scale;
+        bool packed;
+        int band_y0, band_rows;
+    };
+    const BandCase cases[] = {
+        // Direct layout.
+        {2, 5, 7, 3, 1, false, 0, 2},
+        {2, 5, 7, 3, 1, false, 2, 3},
+        {2, 5, 7, 3, 1, false, 4, 1},
+        // Packed layout: aligned bands, unaligned band, tail single row.
+        {2, 5, 6, 2, 2, true, 0, 4},
+        {2, 5, 6, 2, 2, true, 4, 6},
+        {2, 5, 6, 2, 2, true, 1, 5},
+        {2, 5, 6, 2, 2, true, 9, 1},
+        {2, 5, 6, 2, 2, true, 3, 7},
+        {1, 4, 5, 3, 3, true, 0, 5},
+        {1, 4, 5, 3, 3, true, 5, 7},
+        {1, 3, 4, 1, 4, true, 0, 12},
+        {1, 3, 4, 1, 4, true, 2, 2},
+    };
+
+    for (const BandCase &bc : cases)
+    {
+        auto *uctx = new upscaler_context{};
+        uctx->output_channels = bc.C;
+        uctx->scale_factor = bc.scale;
+
+        struct ggml_init_params params = {ggml_tensor_overhead() * 8, NULL, true};
+        struct ggml_context *gctx = ggml_init(params);
+        assert(gctx);
+
+        const int model_C = bc.packed ? bc.C * bc.scale * bc.scale : bc.C;
+        const int out_W = bc.packed ? bc.W * bc.scale : bc.W;
+        const int out_H = bc.packed ? bc.H * bc.scale : bc.H;
+        struct ggml_tensor *output_tensor = ggml_new_tensor_4d(
+            gctx, GGML_TYPE_F32, bc.packed ? bc.W : out_W, bc.packed ? bc.H : out_H, model_C, bc.N);
+
+        const size_t model_elems =
+            (size_t)bc.N * (bc.packed ? bc.H : out_H) * model_C * (bc.packed ? bc.W : out_W);
+        const size_t input_elems = (size_t)bc.N * bc.H * bc.W * bc.C;
+        std::vector<float> model(model_elems), input(input_elems);
+        uint32_t seed = 12345;
+        auto fill = [&seed](float *dst, size_t n)
+        {
+            for (size_t i = 0; i < n; i++)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                dst[i] = (float)((seed >> 8) & 0xFFFF) / 65535.0f * 2.0f - 0.5f;
+            }
+        };
+        fill(model.data(), model_elems);
+        fill(input.data(), input_elems);
+
+        std::vector<float> full((size_t)bc.N * out_H * out_W * bc.C);
+        std::vector<float> band((size_t)bc.N * bc.band_rows * out_W * bc.C, -99.0f);
+        assert(upscaler_store_model_output(uctx, output_tensor, model.data(), input.data(), bc.N,
+                                           bc.H, bc.W, bc.C, out_H, out_W, full.data()));
+        assert(upscaler_store_model_output_band(uctx, output_tensor, model.data(), input.data(),
+                                                bc.N, bc.H, bc.W, bc.C, out_H, out_W, band.data(),
+                                                bc.band_y0, bc.band_rows));
+
+        for (int n = 0; n < bc.N; n++)
+        {
+            for (int ly = 0; ly < bc.band_rows; ly++)
+            {
+                const float *full_row =
+                    full.data() + ((size_t)n * out_H + bc.band_y0 + ly) * out_W * bc.C;
+                const float *band_row =
+                    band.data() + ((size_t)n * bc.band_rows + ly) * out_W * bc.C;
+                for (int i = 0; i < out_W * bc.C; i++)
+                {
+                    assert(band_row[i] == full_row[i]);
+                }
+            }
+        }
+
+        ggml_free(gctx);
+        delete uctx;
+    }
+    printf("test_store_model_output_band_equivalence: PASSED\n");
+}
+
 int main()
 {
     test_null_context();
@@ -530,6 +622,7 @@ int main()
     test_direct_conv_fused_equivalence();
     test_direct_conv_packed_equivalence();
     test_depthwise_conv_equivalence();
+    test_store_model_output_band_equivalence();
     printf("All tests passed!\n");
     return 0;
 }

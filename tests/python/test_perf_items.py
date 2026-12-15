@@ -757,6 +757,17 @@ def test_item5_tiled_dtype_conversions_match_float_path(ctx_auto):
     assert np.allclose(out16.astype(np.float32), ref, atol=2e-2)
 
 
+def test_item5_large_tile_banded_stitch_matches_plain(ctx_auto):
+    """A 512px tile (1024 output rows) stitches in multiple ~4 MiB row bands;
+    the result must match the untiled plain call exactly (band offsets and
+    row rebasing in the direct-layout band store)."""
+    img = rng_image(512, 512, seed=72)
+    plain = ctx_auto.upscale(img)
+    out = run_tiled(ctx_auto, img, tile=512, overlap=32)
+    assert out.shape == plain.shape == (1024, 1024, 3)
+    assert np.array_equal(out, plain)
+
+
 def test_item5_single_tile_retention_matches_batched(ctx_auto):
     """batch_size=1 retains the NHWC tile in the slot (no re-extraction);
     batch_size>1 re-extracts per tile. Both paths must agree exactly."""

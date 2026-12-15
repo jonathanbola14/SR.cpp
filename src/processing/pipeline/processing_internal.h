@@ -36,6 +36,14 @@ void upscaler_ggml_to_nhwc(const float *input, float *output, int N, int H, int 
 bool upscaler_store_model_output(struct upscaler_context *ctx, struct ggml_tensor *output_tensor,
                                  const float *model_output, const float *input, int N, int H, int W,
                                  int C, int out_H, int out_W, float *output);
+// Banded variant of upscaler_store_model_output: converts only output rows
+// [band_y0, band_y0+band_rows) of the same layout conversion into `output`
+// (packed [N][band_rows][out_W][out_C]), so stitching can work in row bands
+// instead of materializing a full-tile NHWC buffer.
+bool upscaler_store_model_output_band(struct upscaler_context *ctx,
+                                      struct ggml_tensor *output_tensor, const float *model_output,
+                                      const float *input, int N, int H, int W, int C, int out_H,
+                                      int out_W, float *output, int band_y0, int band_rows);
 
 // ---- tile_graph.cpp ----
 size_t upscaler_compute_context_size(const struct upscaler_context *ctx);
@@ -149,7 +157,6 @@ struct upscaler_tile_stitch_state
     std::vector<std::vector<int>> *slot_tile_indices;
     const struct upscaler_tile_geometry *geom;
     void *output;
-    void *converted_tile_output;
     size_t output_element_size;
     bool check_finite_output;
     bool *reported_non_finite_tile;

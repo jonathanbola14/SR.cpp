@@ -96,7 +96,6 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
 
     // Allocate temporary buffers for tile processing
     size_t tile_input_count = (size_t)N * tile_w * tile_h * C;
-    size_t tile_output_count = (size_t)N * tile_w * tile_h * out_C * scale * scale;
     size_t output_element_size = options->output_dtype == UPSCALER_DTYPE_FLOAT32 ? sizeof(float)
                                  : options->output_dtype == UPSCALER_DTYPE_FLOAT16
                                      ? sizeof(uint16_t)
@@ -201,19 +200,14 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         upscaler_async_slot_init(&slots[i], tile_input_count, model_output_size, batch_size);
     }
 
-    // Tile processing buffers
+    // Tile extraction buffer. (Converted tile output is no longer allocated
+    // full-tile here: stitching converts in row bands, tile_stitch.cpp.)
     float *tile_input = (float *)malloc(tile_input_count * sizeof(float));
-    void *converted_tile_output = options->output_dtype == UPSCALER_DTYPE_FLOAT32
-                                      ? NULL
-                                      : malloc(tile_output_count * output_element_size);
-    if (!tile_input ||
-        (converted_tile_output == NULL && options->output_dtype != UPSCALER_DTYPE_FLOAT32))
+    if (!tile_input)
     {
         for (int i = 0; i < pipeline_depth; i++)
             upscaler_async_slot_free(&slots[i]);
         free(slots);
-        free(tile_input);
-        free(converted_tile_output);
         upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
                            "Failed to allocate tile buffers");
         return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
@@ -259,7 +253,6 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     stitch_state.slot_tile_indices = &slot_tile_indices;
     stitch_state.geom = &tile_geom;
     stitch_state.output = output;
-    stitch_state.converted_tile_output = converted_tile_output;
     stitch_state.output_element_size = output_element_size;
     stitch_state.check_finite_output = check_finite_output;
     stitch_state.reported_non_finite_tile = &reported_non_finite_tile;
@@ -535,7 +528,6 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     free(slots);
     // Tile graphs are owned by the context cache; do not free them here.
     free(tile_input);
-    free(converted_tile_output);
 
     upscaler_profile_finalize();
 
