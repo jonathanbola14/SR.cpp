@@ -122,6 +122,12 @@ bool upscaler_alloc_weight_buffer(struct upscaler_context *uctx,
 
 // Load model weights into the allocated graph
 bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgraph *graph);
+// Drop pending weight infos (incl. DAT constant_data copies) after a failed
+// graph build/alloc, before upscaler_load_model_weights() gets to consume
+// them. Without this they are retained in the global registry until the
+// next graph build anywhere in the process.
+void upscaler_clear_pending_weight_infos(void);
+
 
 // Upload model weights to GPU backend (persistent weights - called once at model load)
 bool upscaler_upload_model_weights_to_gpu(struct upscaler_context *uctx);

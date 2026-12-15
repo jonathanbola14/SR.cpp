@@ -93,6 +93,7 @@ int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_
                                                    src_h * scale, src_w * scale, mode, tile_batch);
     if (!tg->graph)
     {
+        upscaler_clear_pending_weight_infos();
         return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
     }
     upscaler_profile_accum(&g_profile_data.build_ms, t0);
@@ -101,6 +102,7 @@ int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_
     // their memory for intermediate activations across tile runs.
     if (!upscaler_alloc_weight_buffer(ctx, &tg->weight_buffer))
     {
+        upscaler_clear_pending_weight_infos();
         return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
     }
 
@@ -109,6 +111,7 @@ int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_
     tg->allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));
     if (!tg->allocr || !ggml_gallocr_alloc_graph(tg->allocr, tg->graph))
     {
+        upscaler_clear_pending_weight_infos();
         return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
     }
     upscaler_profile_accum(&g_profile_data.galloc_ms, t0);
@@ -202,19 +205,14 @@ upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, in
         }
     }
 
-    // Cache miss: build a new graph (includes the weight upload).
-    struct upscaler_tile_graph *tg = new upscaler_tile_graph();
-    upscaler_tile_graph_init(tg);
-    int result = upscaler_tile_graph_prepare(tg, ctx, N, src_h, src_w, C, scale, mode, batch_size);
-    if (result != UPSCALER_SUCCESS)
-    {
-        upscaler_tile_graph_free(tg);
-        delete tg;
-        *out_result = result;
-        return NULL;
-    }
-
-    // Evict the least recently used entry to keep the cache bounded.
+    // Cache miss. Evict the LRU entry BEFORE building the new graph: the
+    // old order built first and evicted after, so a miss on a full cache
+    // momentarily held MAX+1 graphs (weights + arenas) on the device.
+    // Evicting first keeps simultaneous graphs at the cache bound. Entries
+    // touched by the current call carry the newest last_use ticks, so the
+    // victim is never one of them (a call touches at most MAX distinct
+    // pre-fetched sizes; batched partial-batch variants refetch per
+    // iteration and their previous compute is already downloaded).
     if (cache->entries.size() >= UPSCALER_TILE_GRAPH_CACHE_MAX)
     {
         size_t lru_idx = 0;
@@ -239,6 +237,19 @@ upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, in
         upscaler_tile_graph_free(cache->entries[lru_idx].graph);
         delete cache->entries[lru_idx].graph;
         cache->entries.erase(cache->entries.begin() + lru_idx);
+    }
+
+    // Build the new graph (includes the weight upload). On failure the
+    // eviction above already happened; the cache simply has a free slot.
+    struct upscaler_tile_graph *tg = new upscaler_tile_graph();
+    upscaler_tile_graph_init(tg);
+    int result = upscaler_tile_graph_prepare(tg, ctx, N, src_h, src_w, C, scale, mode, batch_size);
+    if (result != UPSCALER_SUCCESS)
+    {
+        upscaler_tile_graph_free(tg);
+        delete tg;
+        *out_result = result;
+        return NULL;
     }
 
     cache->entries.push_back({N, src_w, src_h, C, scale, graph_batch, mode, ++cache->tick, tg});

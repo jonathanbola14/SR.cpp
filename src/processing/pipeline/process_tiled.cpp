@@ -132,6 +132,12 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
             pipeline_depth = auto_pipeline_depth;
         }
     }
+    // The documented contract is 1=serial, 2-4=async overlap (upscaler.h);
+    // the env path is already clamped to 1..4 above, but an explicit options
+    // value was only capped by total_tiles, so pipeline_depth=4096 allocated
+    // thousands of full-tile slot buffers. Clamp every source to the contract.
+    if (pipeline_depth > 4)
+        pipeline_depth = 4;
     if (pipeline_depth > (int)total_tiles)
         pipeline_depth = (int)total_tiles;
 

@@ -13,6 +13,8 @@
 
 #include "graph_builders.h"
 
+void upscaler_clear_pending_weight_infos(void) { get_weight_infos().clear(); }
+
 bool upscaler_alloc_weight_buffer(struct upscaler_context *uctx, ggml_backend_buffer_t *out_buffer)
 {
     if (!out_buffer)

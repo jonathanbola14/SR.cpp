@@ -143,6 +143,7 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
                                                 mode, 1);
         if (!gf)
         {
+            upscaler_clear_pending_weight_infos();
             upscaler_set_error(UPSCALER_ERROR_GRAPH_BUILD_FAILED,
                                "Failed to build graph for the loaded model");
             return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
@@ -157,6 +158,7 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
         // of the cached graph reads garbage (mirror of tile_graph.cpp).
         if (!upscaler_alloc_weight_buffer(ctx, &ctx->graph_weight_buffer))
         {
+            upscaler_clear_pending_weight_infos();
             upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
                                "Failed to allocate weight buffer for cached graph");
             return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
@@ -170,6 +172,7 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
         }
         if (!ctx->allocr || !ggml_gallocr_alloc_graph(ctx->allocr, gf))
         {
+            upscaler_clear_pending_weight_infos();
             upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
                                "Failed to allocate model graph");
             return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
@@ -208,6 +211,20 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
     }
 
     size_t tensor_size = (size_t)N * H * W * C * sizeof(float);
+    // Shrink retained scratch with hysteresis: these buffers only ever grew,
+    // so one large image pinned its full-frame float buffers for the whole
+    // context lifetime. Shrink only when this call needs < 1/4 of what is
+    // retained, so alternating sizes within a 4x band do not thrash realloc.
+    // (Between sync calls only: async_pending is rejected above.)
+    if (ctx->scratch_input && tensor_size > 0 && tensor_size < ctx->scratch_input_bytes / 4)
+    {
+        float *shrunk = (float *)realloc(ctx->scratch_input, tensor_size);
+        if (shrunk)
+        {
+            ctx->scratch_input = shrunk;
+            ctx->scratch_input_bytes = tensor_size;
+        }
+    }
     if (tensor_size > ctx->scratch_input_bytes)
     {
         float *new_buf = (float *)realloc(ctx->scratch_input, tensor_size);
@@ -223,6 +240,16 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
     float *ggml_input = ctx->scratch_input;
 
     size_t model_output_size = ggml_nbytes(output_tensor);
+    if (ctx->scratch_output && model_output_size > 0 &&
+        model_output_size < ctx->scratch_output_bytes / 4)
+    {
+        float *shrunk = (float *)realloc(ctx->scratch_output, model_output_size);
+        if (shrunk)
+        {
+            ctx->scratch_output = shrunk;
+            ctx->scratch_output_bytes = model_output_size;
+        }
+    }
     if (model_output_size > ctx->scratch_output_bytes)
     {
         float *new_buf = (float *)realloc(ctx->scratch_output, model_output_size);
