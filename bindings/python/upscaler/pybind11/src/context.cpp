@@ -387,10 +387,13 @@ py::array_t<float> PyUpscalerContext::upscale_async(const py::array_t<float> &in
     async_squeeze_ = squeeze;
 
     if (squeeze) {
+        // Keep `output` as the buffer owner of the returned view: wait()
+        // drops async_output_ after handing out its own result, and this
+        // view must not dangle once that retention is gone.
         return py::array_t<float>(
             {out_H, out_W, out_C},
             {sizeof(float) * out_W * out_C, sizeof(float) * out_C, sizeof(float)},
-            static_cast<const float *>(out_buf.ptr));
+            static_cast<const float *>(out_buf.ptr), output);
     }
 
     return output;
@@ -408,13 +411,24 @@ py::array_t<float> PyUpscalerContext::wait() {
 
     if (async_squeeze_) {
         py::buffer_info buf = async_output_.request();
-        return py::array_t<float>({buf.shape[1], buf.shape[2], buf.shape[3]},
-                                  {sizeof(float) * buf.shape[2] * buf.shape[3],
-                                   sizeof(float) * buf.shape[3], sizeof(float)},
-                                  static_cast<const float *>(buf.ptr));
+        // `async_output_` as base owner: the view stays valid after we drop
+        // the member retention below.
+        auto out_array = py::array_t<float>(
+            {buf.shape[1], buf.shape[2], buf.shape[3]},
+            {sizeof(float) * buf.shape[2] * buf.shape[3], sizeof(float) * buf.shape[3],
+             sizeof(float)},
+            static_cast<const float *>(buf.ptr), async_output_);
+        async_output_ = py::array_t<float>();
+        async_squeeze_ = false;
+        return out_array;
     }
 
-    return async_output_;
+    auto out_array = async_output_;
+    // Drop retention of the full frame once handed out (the returned object
+    // holds its own reference), mirroring the cancelled path above.
+    async_output_ = py::array_t<float>();
+    async_squeeze_ = false;
+    return out_array;
 }
 
 void PyUpscalerContext::cancel() {
@@ -425,6 +439,9 @@ void PyUpscalerContext::cancel() {
         throw std::runtime_error("Cancel failed: " +
                                  std::string(upscaler_get_last_error_message()));
     }
+    // Drop the pending frame retention, same as wait()'s cancelled path.
+    async_output_ = py::array_t<float>();
+    async_squeeze_ = false;
 }
 
     // Static methods

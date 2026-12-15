@@ -165,7 +165,14 @@ class AsyncMixin:
 
         output = self._async_output
         if self._async_squeeze:
+            # numpy view: keeps the base array alive via view.base even
+            # after we drop our own reference below.
             output = output[0]
+        # Drop our retention of the full frame now that the result has been
+        # handed out, so a discarded result is actually freed instead of
+        # being pinned by this object until the next async operation.
+        self._async_output = None
+        self._async_squeeze = False
         return output
 
     def cancel(self) -> bool:
