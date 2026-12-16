@@ -18,16 +18,9 @@ from .enums import (
     ScaleModeLiteral,
 )
 from .exceptions import (
-    CancellationError,
     ChannelMismatchError,
     DimensionMismatchError,
     UpscalerError,
-)
-from ._signals import (
-    _check_cancel_requested,
-    _install_sigint_handler,
-    _reset_cancel_flag,
-    _uninstall_sigint_handler,
 )
 
 from .structs import TilingConfig
@@ -95,29 +88,20 @@ class AsyncMixin:
 
         # Prepare input/output arrays (contiguous)
         input_arr = np.ascontiguousarray(image)
-        self._async_output = np.zeros((N, out_H, out_W, out_C), dtype=np.float32)
+        # np.empty: the C side overwrites every output element at wait().
+        self._async_output = np.empty((N, out_H, out_W, out_C), dtype=np.float32)
         self._async_squeeze = squeeze_output
 
         # Get pointers
         input_ptr = input_arr.ctypes.data_as(_ctypes.POINTER(_ctypes.c_float))
         output_ptr = self._async_output.ctypes.data_as(_ctypes.POINTER(_ctypes.c_float))
 
-        # Install Ctrl+C handler and reset cancel flag
-        _reset_cancel_flag()
-        _install_sigint_handler()
-
-        try:
-            # Call async upscaler
-            result = self._lib.upscaler_process_async(
-                self._ctx, input_ptr, N, H, W, C, output_ptr, out_H, out_W, scale_mode
-            )
-        finally:
-            # Always restore original handler
-            _uninstall_sigint_handler()
-
-        # Check if cancelled via Ctrl+C during startup
-        if _check_cancel_requested():
-            raise CancellationError("Operation cancelled by user (Ctrl+C)")
+        # Ctrl+C before/during submit is handled natively by the library
+        # (see context_upscale.upscale); a cancel surfaces via _check_error
+        # as CancellationError.
+        result = self._lib.upscaler_process_async(
+            self._ctx, input_ptr, N, H, W, C, output_ptr, out_H, out_W, scale_mode
+        )
 
         self._check_error(result, context={"input_shape": image.shape})
         return self._async_output
@@ -146,20 +130,19 @@ class AsyncMixin:
         """Wait for async operation to complete and return result."""
         if not self._ctx:
             raise UpscalerError("No model loaded", ErrorCode.NOT_INITIALIZED)
+        if self._async_output is None:
+            raise UpscalerError("No async operation pending", ErrorCode.NOT_INITIALIZED)
 
-        # Install Ctrl+C handler for wait
-        _reset_cancel_flag()
-        _install_sigint_handler()
+        # Ctrl+C while waiting: handled natively by the library; wait()
+        # returns UPSCALER_ERROR_PROGRESS_CANCELLED after synchronizing
+        # the backend, which _check_error maps to CancellationError.
+        result = self._lib.upscaler_wait(self._ctx)
 
-        try:
-            result = self._lib.upscaler_wait(self._ctx)
-        finally:
-            # Always restore original handler
-            _uninstall_sigint_handler()
-
-        # Check if cancelled via Ctrl+C during wait
-        if _check_cancel_requested():
-            raise CancellationError("Operation cancelled by user (Ctrl+C)")
+        if result == ErrorCode.PROGRESS_CANCELLED:
+            # Drop the stale buffer so a later wait() cannot return it
+            # as a result.
+            self._async_output = None
+            self._async_squeeze = False
 
         self._check_error(result, context={"operation": "wait"})
 
@@ -181,4 +164,6 @@ class AsyncMixin:
             raise UpscalerError("No model loaded", ErrorCode.NOT_INITIALIZED)
         result = self._lib.upscaler_cancel(self._ctx)
         self._check_error(result, context={"operation": "cancel"})
+        self._async_output = None
+        self._async_squeeze = False
         return True

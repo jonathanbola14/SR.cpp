@@ -75,10 +75,14 @@ from .exceptions import (
     create_exception_from_code,
 )
 
+# Two-model output blending
+from ._blend import blend_upscale_outputs, upscale_blended
+
 # Utils
 from .utils import (
     upscale_image,
     upscale_image_with_options,
+    upscale_image_blended,
     load_image,
     save_image,
     upscale_file,
@@ -174,9 +178,13 @@ __all__ = [
     "scale_mode_name",
     "dtype_name",
     "error_code_name",
+    # Two-model output blending
+    "blend_upscale_outputs",
+    "upscale_blended",
     # Utils
     "upscale_image",
     "upscale_image_with_options",
+    "upscale_image_blended",
     "load_image",
     "save_image",
     "upscale_file",
