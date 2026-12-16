@@ -183,9 +183,14 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         }
     }
 
-    // Initialize async slots (lightweight, no graphs yet)
+    // Initialize async slots (lightweight, no graphs yet). The batched path
+    // (batch_size > 1) below is strictly sequential on slots[0] — it submits
+    // and stitches one batch at a time — so allocating pipeline_depth slots
+    // there only multiplied the (batch-scaled) staging buffers by pipeline
+    // depth for slots that are never touched. Allocate exactly one.
+    const int num_slots = graph_batch_size > 1 ? 1 : pipeline_depth;
     struct upscaler_async_slot *slots =
-        (struct upscaler_async_slot *)calloc(pipeline_depth, sizeof(struct upscaler_async_slot));
+        (struct upscaler_async_slot *)calloc(num_slots, sizeof(struct upscaler_async_slot));
     if (!slots)
     {
         upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
@@ -193,11 +198,20 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
     }
 
-    for (int i = 0; i < pipeline_depth; i++)
+    for (int i = 0; i < num_slots; i++)
     {
-        int batch_size =
-            (options->tiling && options->tiling->batch_size > 1) ? options->tiling->batch_size : 1;
-        upscaler_async_slot_init(&slots[i], tile_input_count, model_output_size, batch_size);
+        if (!upscaler_async_slot_init(&slots[i], tile_input_count, model_output_size,
+                                      graph_batch_size))
+        {
+            for (int j = 0; j < i; j++)
+            {
+                upscaler_async_slot_free(&slots[j]);
+            }
+            free(slots);
+            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                               "Failed to allocate async slot buffers");
+            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
     }
 
     // Tile extraction buffer. (Converted tile output is no longer allocated
@@ -205,7 +219,7 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     float *tile_input = (float *)malloc(tile_input_count * sizeof(float));
     if (!tile_input)
     {
-        for (int i = 0; i < pipeline_depth; i++)
+        for (int i = 0; i < num_slots; i++)
             upscaler_async_slot_free(&slots[i]);
         free(slots);
         upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
@@ -338,6 +352,11 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
 
             for (int tile_idx : batch_tiles)
             {
+                if (int rc = upscaler_check_cancelled())
+                {
+                    result = rc;
+                    break;
+                }
                 if (options->progress_cb && !options->progress_cb((float)(submit_idx) / total_tiles,
                                                                   options->progress_user_data))
                 {
@@ -385,6 +404,11 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         // Main pipeline loop: submit up to pipeline_depth tiles, then alternate submit/wait
         while (complete_idx < (int)total_tiles)
         {
+            if (int rc = upscaler_check_cancelled())
+            {
+                result = rc;
+                break;
+            }
             if (options->progress_cb && submit_idx < (int)total_tiles)
             {
                 float progress = (float)submit_idx / total_tiles;
@@ -462,7 +486,9 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         // Wait for any remaining in-flight slots and stitch them
         while (complete_idx < submit_idx)
         {
-            int wait_slot_idx = complete_idx % pipeline_depth;
+            // The batched path (graph_batch_size > 1) only allocates slot 0;
+            // indexing it by pipeline_depth would step out of bounds here.
+            int wait_slot_idx = graph_batch_size > 1 ? 0 : (complete_idx % pipeline_depth);
             struct upscaler_async_slot *wait_slot = &slots[wait_slot_idx];
 
             if (wait_slot->in_flight || wait_slot->output_ready)
@@ -489,7 +515,9 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         switch (result)
         {
             case UPSCALER_ERROR_PROGRESS_CANCELLED:
-                error_msg = "Operation cancelled by progress callback";
+                error_msg = upscaler_cancel_requested_internal()
+                                ? "Operation cancelled by user (Ctrl+C)"
+                                : "Operation cancelled by progress callback";
                 break;
             case UPSCALER_ERROR_INVALID_ARGUMENT:
                 error_msg = "Invalid argument";
@@ -520,8 +548,8 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
 
     // Cleanup: finish any compute still queued (error/cancel paths) before
     // freeing slot buffers, and clear graph busy_slot back-references.
-    upscaler_async_drain_all(slots, pipeline_depth, ctx);
-    for (int i = 0; i < pipeline_depth; i++)
+    upscaler_async_drain_all(slots, num_slots, ctx);
+    for (int i = 0; i < num_slots; i++)
     {
         upscaler_async_slot_free(&slots[i]);
     }
@@ -535,6 +563,16 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     if (options->progress_cb && result == UPSCALER_SUCCESS)
     {
         options->progress_cb(1.0f, options->progress_user_data);
+    }
+
+    // A Ctrl+C landing after the last tile poll (drain/cleanup) still
+    // cancels the call instead of reporting success.
+    if (result == UPSCALER_SUCCESS)
+    {
+        if (int rc = upscaler_check_cancelled())
+        {
+            result = rc;
+        }
     }
 
     return result;

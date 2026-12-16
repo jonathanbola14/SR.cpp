@@ -4,7 +4,7 @@
 
 #include "processing_internal.h"
 
-void upscaler_async_slot_init(struct upscaler_async_slot *slot, size_t max_tile_input_size,
+bool upscaler_async_slot_init(struct upscaler_async_slot *slot, size_t max_tile_input_size,
                                      size_t max_tile_output_size, int batch_size)
 {
     slot->input_buffer = (float *)malloc(max_tile_input_size * sizeof(float));
@@ -17,6 +17,19 @@ void upscaler_async_slot_init(struct upscaler_async_slot *slot, size_t max_tile_
     slot->in_flight = false;
     slot->output_ready = false;
     slot->graph = NULL;
+    if (!slot->input_buffer || !slot->output_buffer || !slot->batch_input_buffer)
+    {
+        // Partial allocation: release whatever succeeded so the caller can
+        // fail cleanly instead of crashing on a NULL buffer at submit time.
+        free(slot->input_buffer);
+        slot->input_buffer = NULL;
+        free(slot->output_buffer);
+        slot->output_buffer = NULL;
+        free(slot->batch_input_buffer);
+        slot->batch_input_buffer = NULL;
+        return false;
+    }
+    return true;
 }
 
 void upscaler_async_slot_free(struct upscaler_async_slot *slot)
