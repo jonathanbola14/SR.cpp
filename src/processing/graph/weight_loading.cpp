@@ -109,7 +109,7 @@ namespace
         key.type = info.dst_tensor->type;
         key.legacy_transposed = info.legacy_transposed;
         key.pack_direct_conv = info.pack_direct_conv;
-        key.name = info.dst_tensor->name ? info.dst_tensor->name : "";
+        key.name = info.dst_tensor->name; // char[GGML_MAX_NAME]: never NULL
         key.segment_idx = 0;
         key.offset = 0;
         key.uploaded = false;
