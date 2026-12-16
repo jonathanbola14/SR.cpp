@@ -110,6 +110,9 @@ struct ProcessOptions {
 
         if (!progress_callback.is_none()) {
             opts.progress_cb = [](float progress, void *user_data) -> int {
+                // Invoked from C, possibly with the GIL released by the
+                // caller: reacquire before touching Python objects.
+                py::gil_scoped_acquire acquire;
                 auto *callback = static_cast<const py::object *>(user_data);
                 try {
                     py::function fn = callback->cast<py::function>();

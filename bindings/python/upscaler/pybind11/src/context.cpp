@@ -8,6 +8,49 @@
 
 namespace py = pybind11;
 
+namespace
+{
+
+// Raise the same CancellationError the ctypes bindings use (the pybind11
+// package re-exports that class), falling back to KeyboardInterrupt when
+// the package is imported standalone as a bare _upscaler module. The GIL
+// must be held. Used when the library reports
+// UPSCALER_ERROR_PROGRESS_CANCELLED -- a Ctrl+C detected by the library's
+// native SIGINT handler (which works even while this thread is blocked in
+// ggml compute, unlike a Python-level handler), or a progress callback
+// that returned False / raised.
+[[noreturn]] void throw_upscaler_cancelled()
+{
+    // Copy before the import below: importing runs Python code, which
+    // could re-enter the library and overwrite the thread-local message.
+    const char *lib_message = upscaler_get_last_error_message();
+    const std::string message =
+        (lib_message && lib_message[0] != '\0') ? lib_message
+                                                : "Operation cancelled by user (Ctrl+C)";
+    try
+    {
+        py::object exc =
+            py::module_::import("upscaler.ctypes_bindings.exceptions").attr("CancellationError");
+        PyErr_SetString(exc.ptr(), message.c_str());
+    }
+    catch (...)
+    {
+        PyErr_Clear();
+        PyErr_SetString(PyExc_KeyboardInterrupt, message.c_str());
+    }
+    throw py::error_already_set();
+}
+
+void throw_if_cancelled(int result)
+{
+    if (result == UPSCALER_ERROR_PROGRESS_CANCELLED)
+    {
+        throw_upscaler_cancelled();
+    }
+}
+
+} // namespace
+
 PyUpscalerContext::PyUpscalerContext() : ctx_(nullptr) {}
 
 PyUpscalerContext::~PyUpscalerContext() { close(); }
@@ -26,8 +69,9 @@ PyUpscalerContext &PyUpscalerContext::operator=(PyUpscalerContext &&other) noexc
 void PyUpscalerContext::load_model(const std::string &model_path, BackendType backend, int device_id) {
     close();
     ctx_.reset(upscaler_init_from_file(
-        model_path.c_str(), static_cast<upscaler_backend_type>(backend),
-        device_id));
+                   model_path.c_str(), static_cast<upscaler_backend_type>(backend),
+                   device_id),
+               UpscalerDeleter{});
     if (!ctx_) {
         throw std::runtime_error("Failed to load model: " + model_path + " - " +
                                  upscaler_get_last_error_message());
@@ -36,10 +80,18 @@ void PyUpscalerContext::load_model(const std::string &model_path, BackendType ba
 
 void PyUpscalerContext::load_model_from_buffer(py::bytes buffer, BackendType backend, int device_id) {
     close();
-    std::string data = buffer;
+    // Borrow the bytes object's storage instead of copying the whole GGUF
+    // into a std::string (2x model size transiently resident). The buffer
+    // outlives this call: init_from_buffer parses it synchronously.
+    char *data = nullptr;
+    Py_ssize_t size = 0;
+    if (PyBytes_AsStringAndSize(buffer.ptr(), &data, &size) != 0) {
+        throw py::error_already_set();
+    }
     ctx_.reset(upscaler_init_from_buffer(
-        data.data(), data.size(), static_cast<upscaler_backend_type>(backend),
-        device_id));
+                   data, static_cast<size_t>(size), static_cast<upscaler_backend_type>(backend),
+                   device_id),
+               UpscalerDeleter{});
     if (!ctx_) {
         throw std::runtime_error("Failed to load model from buffer - " +
                                  std::string(upscaler_get_last_error_message()));
@@ -171,18 +223,25 @@ py::array_t<float> PyUpscalerContext::upscale(const py::array_t<float> &input, S
         input_contig = py::array_t<float>(input);
     }
 
-    // Call upscaler
+    // Call upscaler (GIL released: the library handles SIGINT natively
+    // during the blocking compute and reports cancellation via the
+    // result code, which throw_if_cancelled translates below).
     int result;
-    if (out_shape.size() == 2) {
-        result = upscaler_process_ex(
-            ctx_.get(), static_cast<const float *>(input_contig.data()), N, H, W,
-            C, static_cast<float *>(out_buf.ptr), out_H, out_W,
-            static_cast<upscaler_scale_mode>(mode));
-    } else {
-        result = upscaler_process(ctx_.get(),
-                                  static_cast<const float *>(input_contig.data()),
-                                  N, H, W, C, static_cast<float *>(out_buf.ptr));
+    {
+        auto ctx_snapshot = ctx_; // keeps the C context alive across the release
+        py::gil_scoped_release release;
+        if (out_shape.size() == 2) {
+            result = upscaler_process_ex(
+                ctx_snapshot.get(), static_cast<const float *>(input_contig.data()), N, H, W,
+                C, static_cast<float *>(out_buf.ptr), out_H, out_W,
+                static_cast<upscaler_scale_mode>(mode));
+        } else {
+            result = upscaler_process(ctx_snapshot.get(),
+                                      static_cast<const float *>(input_contig.data()),
+                                      N, H, W, C, static_cast<float *>(out_buf.ptr));
+        }
     }
+    throw_if_cancelled(result);
 
     if (result != UPSCALER_SUCCESS) {
         throw std::runtime_error("Upscaling failed: " +
@@ -295,6 +354,10 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
     if (!progress_callback.is_none()) {
         progress_cb_holder = progress_callback.cast<py::function>();
         c_options.progress_cb = [](float progress, void *user_data) -> int {
+            // Invoked from C while the GIL is released around the call:
+            // reacquire it before touching Python objects. (Safe when the
+            // GIL is already held by this thread.)
+            py::gil_scoped_acquire acquire;
             auto *callback = static_cast<py::function *>(user_data);
             try {
                 py::object result = (*callback)(progress);
@@ -306,10 +369,17 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
         c_options.progress_user_data = &progress_cb_holder;
     }
 
-    // Call upscaler with options
-    int result = upscaler_process_with_options(
-        ctx_.get(), static_cast<const void *>(input_contig.data()), N, H, W, C,
-        static_cast<void *>(out_buf.ptr), &c_options);
+    // Call upscaler with options (GIL released; the progress callback
+    // above reacquires it when invoked from C).
+    int result;
+    {
+        auto ctx_snapshot = ctx_;
+        py::gil_scoped_release release;
+        result = upscaler_process_with_options(
+            ctx_snapshot.get(), static_cast<const void *>(input_contig.data()), N, H, W, C,
+            static_cast<void *>(out_buf.ptr), &c_options);
+    }
+    throw_if_cancelled(result);
 
     if (result != UPSCALER_SUCCESS) {
         throw std::runtime_error("Upscaling failed: " +
@@ -378,10 +448,16 @@ py::array_t<float> PyUpscalerContext::upscale_async(const py::array_t<float> &in
         input_contig = py::array_t<float>(input);
     }
 
-    int result = upscaler_process_async(
-        ctx_.get(), static_cast<const float *>(input_contig.data()), N, H, W, C,
-        static_cast<float *>(out_buf.ptr), out_H, out_W,
-        static_cast<upscaler_scale_mode>(mode));
+    int result;
+    {
+        auto ctx_snapshot = ctx_;
+        py::gil_scoped_release release;
+        result = upscaler_process_async(
+            ctx_snapshot.get(), static_cast<const float *>(input_contig.data()), N, H, W, C,
+            static_cast<float *>(out_buf.ptr), out_H, out_W,
+            static_cast<upscaler_scale_mode>(mode));
+    }
+    throw_if_cancelled(result);
 
     if (result != UPSCALER_SUCCESS) {
         throw std::runtime_error("Async upscaling failed: " +
@@ -408,8 +484,22 @@ py::array_t<float> PyUpscalerContext::upscale_async(const py::array_t<float> &in
 py::array_t<float> PyUpscalerContext::wait() {
     if (!ctx_)
         throw std::runtime_error("No model loaded");
+    if (!async_output_.ptr())
+        throw std::runtime_error("No async operation pending");
 
-    int result = upscaler_wait(ctx_.get());
+    int result;
+    {
+        auto ctx_snapshot = ctx_;
+        py::gil_scoped_release release;
+        result = upscaler_wait(ctx_snapshot.get());
+    }
+    if (result == UPSCALER_ERROR_PROGRESS_CANCELLED)
+    {
+        // Drop the stale buffer so a later wait() cannot return it as a result.
+        async_output_ = py::array_t<float>();
+        async_squeeze_ = false;
+    }
+    throw_if_cancelled(result);
     if (result != UPSCALER_SUCCESS) {
         throw std::runtime_error("Wait failed: " +
                                  std::string(upscaler_get_last_error_message()));
@@ -440,7 +530,8 @@ py::array_t<float> PyUpscalerContext::wait() {
 void PyUpscalerContext::cancel() {
     if (!ctx_)
         throw std::runtime_error("No model loaded");
-    int result = upscaler_cancel(ctx_.get());
+    auto ctx_snapshot = ctx_;
+    int result = upscaler_cancel(ctx_snapshot.get());
     if (result != UPSCALER_SUCCESS) {
         throw std::runtime_error("Cancel failed: " +
                                  std::string(upscaler_get_last_error_message()));

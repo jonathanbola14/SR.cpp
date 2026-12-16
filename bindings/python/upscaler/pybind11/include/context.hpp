@@ -28,7 +28,10 @@ struct UpscalerDeleter {
     }
 };
 
-using UpscalerPtr = std::unique_ptr<struct upscaler_context, UpscalerDeleter>;
+// shared_ptr so long-running calls (which release the GIL) can snapshot a
+// reference that keeps the C context alive even if close()/load_model()
+// runs on another Python thread meanwhile.
+using UpscalerPtr = std::shared_ptr<struct upscaler_context>;
 
 
 class PyUpscalerContext {
