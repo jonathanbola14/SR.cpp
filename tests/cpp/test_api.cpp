@@ -5,14 +5,30 @@
 
 #include <cassert>
 #include <cmath>
-#include <cstring>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 
-#include "graph_builders.h"
 #include "../../src/processing/pipeline/processing_internal.h"
+#include "graph_builders.h"
 #include "upscaler.h"
+
+// NDEBUG-proof assertion: the suite is usually built Release, where
+// assert() vanishes entirely -- an assert(false) failure branch or an
+// assert(isfinite(...)) would silently pass vacuously (this neutered the
+// direct-conv equivalence check once: maxdiff ~1e23 printed, then PASSED).
+// Hoist side-effecting calls out of asserts and REQUIRE the result.
+#define TEST_REQUIRE(cond)                                                                         \
+    do                                                                                             \
+    {                                                                                              \
+        if (!(cond))                                                                               \
+        {                                                                                          \
+            fprintf(stderr, "FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);                      \
+            abort();                                                                               \
+        }                                                                                          \
+    } while (0)
 
 // Test basic API without model (should fail gracefully)
 void test_null_context()
@@ -40,6 +56,9 @@ void test_cpp_api()
 // ggml_conv_2d for K in {1,3,5,7} across tile-boundary widths, tiny spatial
 // sizes (channel-attention GAP inputs are 1x1) and batches. Deterministic
 // LCG inputs; tolerance covers FMA-vs-separate-rounding order differences.
+// Each output runs in its own graph/context (like the fused test below):
+// expanding BOTH outputs into one graph let the allocator interfere
+// (garbage ~1e23 diffs), which the old assert(false) then hid in Release.
 static void test_direct_conv_equivalence()
 {
     struct Case
@@ -53,33 +72,35 @@ static void test_direct_conv_equivalence()
         {5, 21, 5, 4, 3, 1},  {5, 32, 32, 3, 5, 1}, {7, 3, 30, 4, 2, 1},  {7, 22, 22, 3, 4, 1},
         {7, 23, 7, 4, 3, 1},  {7, 40, 9, 5, 6, 2},
     };
-    for (const Case &c : cases)
+    auto run_one = [](const Case &c, bool use_direct)
     {
         ggml_backend_t backend = ggml_backend_cpu_init();
-        assert(backend);
+        TEST_REQUIRE(backend);
         struct ggml_init_params params = {ggml_tensor_overhead() * 64 + ggml_graph_overhead(),
                                           nullptr, true};
         struct ggml_context *ctx = ggml_init(params);
-        assert(ctx);
+        TEST_REQUIRE(ctx);
         auto *uctx = new upscaler_context{};
         uctx->backend = backend;
 
         struct ggml_tensor *input = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, c.W, c.H, c.IC, c.N);
         struct ggml_tensor *weight = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, c.K, c.K, c.IC, c.OC);
         const int64_t pad = c.K / 2;
-        struct ggml_tensor *out_custom = apply_conv2d_direct(uctx, ctx, input, weight, pad);
-        struct ggml_tensor *out_ref =
-            ggml_conv_2d(ctx, weight, input, 1, 1, (int)pad, (int)pad, 1, 1);
-        for (int i = 0; i < 4; i++)
+        struct ggml_tensor *out = nullptr;
+        if (use_direct)
         {
-            assert(out_custom->ne[i] == out_ref->ne[i]);
+            out = apply_conv2d_direct(uctx, ctx, input, weight, pad);
+            TEST_REQUIRE(out->op == GGML_OP_CUSTOM); // direct fast path must fire
+        }
+        else
+        {
+            out = ggml_conv_2d(ctx, weight, input, 1, 1, (int)pad, (int)pad, 1, 1);
         }
         struct ggml_cgraph *graph = ggml_new_graph(ctx);
-        ggml_build_forward_expand(graph, out_custom);
-        ggml_build_forward_expand(graph, out_ref);
+        ggml_build_forward_expand(graph, out);
 
         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
-        assert(buf);
+        TEST_REQUIRE(buf);
         uint32_t state = 12345u + (uint32_t)(c.K * 1000 + c.W);
         auto fill = [&state](struct ggml_tensor *t)
         {
@@ -93,16 +114,27 @@ static void test_direct_conv_equivalence()
         };
         fill(input);
         fill(weight);
-        assert(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
+        const bool computed_ok = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+        TEST_REQUIRE(computed_ok);
 
-        const int64_t n = ggml_nelements(out_ref);
-        const float *a = (const float *)out_custom->data;
-        const float *b = (const float *)out_ref->data;
+        const float *data = (const float *)out->data;
+        std::vector<float> result(data, data + ggml_nelements(out));
+        ggml_backend_buffer_free(buf);
+        ggml_free(ctx);
+        ggml_backend_free(backend);
+        delete uctx;
+        return result;
+    };
+    for (const Case &c : cases)
+    {
+        const std::vector<float> a = run_one(c, true);
+        const std::vector<float> b = run_one(c, false);
+        TEST_REQUIRE(a.size() == b.size());
         float maxdiff = 0.0f;
         float maxabs = 0.0f;
-        for (int64_t i = 0; i < n; i++)
+        for (size_t i = 0; i < a.size(); i++)
         {
-            assert(std::isfinite(a[i]));
+            TEST_REQUIRE(std::isfinite(a[i]));
             const float d = std::fabs(a[i] - b[i]);
             if (d > maxdiff)
             {
@@ -116,17 +148,14 @@ static void test_direct_conv_equivalence()
         }
         // FMA vs separate rounding grows with the number of accumulated
         // terms (K*K*IC); scale the tolerance with the output magnitude.
-        if (!(maxdiff < 1e-3f * (maxabs > 1.0f ? maxabs : 1.0f)))
+        const bool within_tol = maxdiff < 1e-3f * (maxabs > 1.0f ? maxabs : 1.0f);
+        if (!within_tol)
         {
             printf("direct conv K=%lld W=%lld H=%lld IC=%lld OC=%lld N=%lld: maxdiff=%g\n",
                    (long long)c.K, (long long)c.W, (long long)c.H, (long long)c.IC, (long long)c.OC,
                    (long long)c.N, maxdiff);
-            assert(false);
         }
-        ggml_backend_buffer_free(buf);
-        ggml_free(ctx);
-        ggml_backend_free(backend);
-        delete uctx;
+        TEST_REQUIRE(within_tol);
     }
     printf("test_direct_conv_equivalence: PASSED\n");
 }
@@ -171,7 +200,7 @@ static void test_direct_conv_fused_equivalence()
         if (use_fused)
         {
             out = apply_conv2d_direct_fused(uctx, ctx, input, weight, pad, bias, c.act, c.alpha);
-            assert(out->op == GGML_OP_CUSTOM); // fused fast path must fire
+            TEST_REQUIRE(out->op == GGML_OP_CUSTOM); // fused fast path must fire
         }
         else
         {
@@ -226,12 +255,12 @@ static void test_direct_conv_fused_equivalence()
     {
         const std::vector<float> a = run_one(c, true);
         const std::vector<float> b = run_one(c, false);
-        assert(a.size() == b.size());
+        TEST_REQUIRE(a.size() == b.size());
         float maxdiff = 0.0f;
         float maxabs = 0.0f;
         for (size_t i = 0; i < a.size(); i++)
         {
-            assert(std::isfinite(a[i]));
+            TEST_REQUIRE(std::isfinite(a[i]));
             const float d = std::fabs(a[i] - b[i]);
             if (d > maxdiff)
             {
@@ -247,7 +276,7 @@ static void test_direct_conv_fused_equivalence()
         {
             printf("fused conv K=%lld W=%lld H=%lld bias=%d act=%d: maxdiff=%g\n", (long long)c.K,
                    (long long)c.W, (long long)c.H, (int)c.has_bias, (int)c.act, maxdiff);
-            assert(false);
+            TEST_REQUIRE(false);
         }
     }
     printf("test_direct_conv_fused_equivalence: PASSED\n");
@@ -299,7 +328,7 @@ static void test_direct_conv_packed_equivalence()
         if (use_packed)
         {
             out = apply_conv2d_direct_packed(uctx, ctx, input, weight, pad, bias, c.act, c.alpha);
-            assert(out->op == GGML_OP_CUSTOM); // packed fast path must fire
+            TEST_REQUIRE(out->op == GGML_OP_CUSTOM); // packed fast path must fire
         }
         else
         {
@@ -388,12 +417,12 @@ static void test_direct_conv_packed_equivalence()
     {
         const std::vector<float> a = run_one(c, true);
         const std::vector<float> b = run_one(c, false);
-        assert(a.size() == b.size());
+        TEST_REQUIRE(a.size() == b.size());
         float maxdiff = 0.0f;
         float maxabs = 0.0f;
         for (size_t i = 0; i < a.size(); i++)
         {
-            assert(std::isfinite(a[i]));
+            TEST_REQUIRE(std::isfinite(a[i]));
             const float d = std::fabs(a[i] - b[i]);
             if (d > maxdiff)
             {
@@ -409,7 +438,7 @@ static void test_direct_conv_packed_equivalence()
         {
             printf("packed conv K=%lld W=%lld H=%lld bias=%d act=%d: maxdiff=%g\n", (long long)c.K,
                    (long long)c.W, (long long)c.H, (int)c.has_bias, (int)c.act, maxdiff);
-            assert(false);
+            TEST_REQUIRE(false);
         }
     }
     printf("test_direct_conv_packed_equivalence: PASSED\n");
@@ -496,12 +525,12 @@ static void test_depthwise_conv_equivalence()
             cc.has_bias = has_bias;
             const std::vector<float> a = run_one(cc, true);
             const std::vector<float> b = run_one(cc, false);
-            assert(a.size() == b.size());
+            TEST_REQUIRE(a.size() == b.size());
             float maxdiff = 0.0f;
             float maxabs = 0.0f;
             for (size_t i = 0; i < a.size(); i++)
             {
-                assert(std::isfinite(a[i]));
+                TEST_REQUIRE(std::isfinite(a[i]));
                 const float d = std::fabs(a[i] - b[i]);
                 if (d > maxdiff)
                 {
@@ -517,7 +546,7 @@ static void test_depthwise_conv_equivalence()
             {
                 printf("dw conv K=%lld W=%lld H=%lld C=%lld bias=%d: maxdiff=%g\n", (long long)c.K,
                        (long long)c.W, (long long)c.H, (long long)c.C, (int)has_bias, maxdiff);
-                assert(false);
+                TEST_REQUIRE(false);
             }
         }
     }
