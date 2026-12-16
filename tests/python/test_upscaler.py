@@ -649,3 +649,165 @@ def test_type_hints():
         print("Type hints: PASSED")
     except Exception as e:
         print(f"Type hints test failed: {e}")
+
+
+_CTRL_C_CHILD = r"""
+import os
+import sys
+import time
+
+import numpy as np
+import upscaler
+
+MODEL_PATH = sys.argv[1]
+READY_PATH = sys.argv[2]
+READY2_PATH = sys.argv[3]
+
+if os.environ.get("UPSCALER_BINDING") == "pybind11" and getattr(upscaler, "__binding__", None) != "pybind11":
+    print("SKIP-PYBIND-UNAVAILABLE", flush=True)
+    raise SystemExit(0)
+if getattr(upscaler, "CancellationError", None) is None:
+    print("SKIP-PYBIND-UNAVAILABLE", flush=True)
+    raise SystemExit(0)
+CancellationError = upscaler.CancellationError
+
+callback_calls = [0]
+
+
+def progress_cb(_progress):
+    # Runs inside the C call (invoked from C per tile). Writing the ready
+    # file here proves to the parent that the SIGINT will land while the
+    # main thread is blocked in processing, not in Python-side prep --
+    # where the default KeyboardInterrupt path would also "work".
+    callback_calls[0] += 1
+    if callback_calls[0] == 10:
+        with open(READY_PATH, "w") as fh:
+            fh.write("ready")
+    return True
+
+
+ctx = upscaler.UpscalerContext()
+try:
+    ctx.load_model(MODEL_PATH)
+    img = np.random.default_rng(1234).random((1024, 1024, 3), dtype=np.float32)
+    tiling = upscaler.TilingConfig()
+    tiling.tile_width = 128
+    tiling.tile_height = 128
+    tiling.tile_overlap = 8
+    tiling.batch_size = 1
+    tiling.pipeline_depth = 1
+    # Loop long enough that the parent's SIGINT lands mid-processing; a
+    # working Ctrl+C must abort the loop instead of running it to the end.
+    for _ in range(1000):
+        ctx.upscale_with_options(img, tiling=tiling, progress_callback=progress_cb)
+    print("COMPLETED", flush=True)
+except CancellationError as exc:
+    print(f"CANCELLED:{type(exc).__name__}", flush=True)
+    # The next processing call must work (cancel flag cleared per call).
+    ctx.upscale_with_options(np.ascontiguousarray(img[:64, :64]))
+    print("SECOND-OK", flush=True)
+    with open(READY2_PATH, "w") as fh:
+        fh.write("ready")
+    # Outside processing, the restored default handler must be back in
+    # charge: the parent's second SIGINT interrupts this sleep.
+    try:
+        time.sleep(30)
+    except KeyboardInterrupt:
+        print("RESTORED-OK", flush=True)
+finally:
+    ctx.close()
+"""
+
+
+@pytest.mark.parametrize("binding", ["ctypes", "pybind11"])
+def test_ctrl_c_cancels_blocking_upscale(model_path, tmp_path, binding):
+    """SIGINT during a blocking upscale must cancel it promptly.
+
+    Regression test: a Python-level SIGINT handler never runs while the
+    main thread is blocked in the C call, and the C library never polled
+    cancellation without a progress callback, so Ctrl+C appeared to do
+    nothing until processing finished on its own. The library now
+    installs a temporary native SIGINT handler during processing calls
+    and polls the flag between tiles (see src/core/cancel_signal.cpp).
+    """
+    import signal
+    import subprocess
+    import time
+
+    script = tmp_path / "ctrl_c_child.py"
+    ready = tmp_path / "ready"
+    ready2 = tmp_path / "ready2"
+    script.write_text(_CTRL_C_CHILD)
+
+    repo_root = Path(__file__).resolve().parents[2]
+    env = dict(os.environ)
+    env["UPSCALER_BINDING"] = binding
+    pythonpath = str(repo_root / "bindings" / "python")
+    env["PYTHONPATH"] = pythonpath + (
+        os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+    )
+
+    proc = subprocess.Popen(
+        [sys.executable, str(script), model_path, str(ready), str(ready2)],
+        cwd=str(repo_root),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+    def wait_for(path):
+        deadline = time.time() + 60
+        while not path.exists() and proc.poll() is None and time.time() < deadline:
+            time.sleep(0.05)
+
+    try:
+        wait_for(ready)
+        if proc.poll() is None:
+            time.sleep(0.3)
+            proc.send_signal(signal.SIGINT)
+        wait_for(ready2)
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        out, _ = proc.communicate(timeout=120)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+    if "SKIP-PYBIND-UNAVAILABLE" in out:
+        pytest.skip("pybind11 module not built in this environment")
+    assert "CANCELLED:CancellationError" in out, f"child output:\n{out}"
+    assert "SECOND-OK" in out, f"processing after cancel failed:\n{out}"
+    assert "RESTORED-OK" in out, f"default SIGINT handler not restored:\n{out}"
+    assert "COMPLETED" not in out, f"child ran to completion despite SIGINT:\n{out}"
+
+
+def test_cancel_batch_tiled_drain_safe(model_path):
+    """Cancelling a batch_size > 1 tiled run drains slot 0 only.
+
+    Regression coverage for the cancellation drain in process_tiled:
+    the batched path allocates a single slot, so the drain must not
+    index slots by pipeline_depth (out-of-bounds read/write). The
+    cancel is driven by the progress callback (deterministic, no
+    signal timing); a drain bug crashes the test process.
+    """
+    img = np.random.default_rng(7).random((256, 256, 3), dtype=np.float32)
+    tiling = upscaler.TilingConfig()
+    tiling.tile_width = 64
+    tiling.tile_height = 64
+    tiling.tile_overlap = 8
+    tiling.batch_size = 2
+    tiling.pipeline_depth = 2
+
+    with upscaler.UpscalerContext() as ctx:
+        ctx.load_model(model_path)
+        with pytest.raises(Exception) as excinfo:
+            ctx.upscale_with_options(
+                img,
+                tiling=tiling,
+                progress_callback=lambda p: float(p) < 0.3,
+            )
+        assert "cancel" in str(excinfo.value).lower()
+        # Context stays usable after the cancelled batch drain.
+        out = ctx.upscale_with_options(img, tiling=tiling)
+        assert np.isfinite(out).all()
