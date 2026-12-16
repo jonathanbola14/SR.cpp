@@ -83,9 +83,13 @@ __all__ = [
     "DimensionMismatchError",
     "TileProcessingError",
     "create_exception_from_code",
+    # Two-model output blending
+    "blend_upscale_outputs",
+    "upscale_blended",
     # Utils (ctypes only)
     "upscale_image",
     "upscale_image_with_options",
+    "upscale_image_blended",
     "load_image",
     "save_image",
     "upscale_file",

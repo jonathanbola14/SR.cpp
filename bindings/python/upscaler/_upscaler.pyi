@@ -410,9 +410,34 @@ class UpscalerContext:
         output_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
         tiling: Optional[TilingConfig] = None,
         progress_callback: Optional[Callable[[float], bool]] = None,
+        out_shape: Optional[Tuple[int, int]] = None,
+        *,
+        blend_model: Optional[Union[str, Path, bytes]] = None,
+        blend_context: Optional[Any] = None,
+        blend_weight: float = 0.2,
+        blend_backend: Optional[Union[BackendTypeLiteral, int]] = None,
+        blend_device_id: Optional[int] = None,
+        blend_mode: str = "linear"
+    ) -> Union[Array3D, Array4D]: ...
+
+    def upscale_blended(
+        self,
+        image: Union[Array3D, Array4D],
+        *,
+        blend_model: Optional[Union[str, Path, bytes]] = None,
+        blend_context: Optional[Any] = None,
+        blend_weight: float = 0.2,
+        blend_backend: Optional[Union[BackendTypeLiteral, int]] = None,
+        blend_device_id: Optional[int] = None,
+        blend_mode: str = "linear",
+        scale_mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
+        input_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
+        output_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
+        tiling: Optional[TilingConfig] = None,
+        progress_callback: Optional[Callable[[float], bool]] = None,
         out_shape: Optional[Tuple[int, int]] = None
     ) -> Union[Array3D, Array4D]: ...
-    
+
     def upscale_async(
         self,
         image: Union[Array3D, Array4D, Float32Array],
@@ -499,7 +524,53 @@ def upscale_image_with_options(
     out_shape: Optional[Tuple[int, int]] = None,
     lib_path: Optional[str] = None,
     backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
-    device_id: int = -1
+    device_id: int = -1,
+    *,
+    blend_model: Optional[Union[str, Path, bytes]] = None,
+    blend_context: Optional[Any] = None,
+    blend_weight: float = 0.2,
+    blend_backend: Optional[Union[BackendTypeLiteral, int]] = None,
+    blend_device_id: Optional[int] = None,
+    blend_mode: str = "linear"
+) -> Union[Array3D, Array4D]: ...
+
+def blend_upscale_outputs(
+    primary: Union[Array3D, Array4D],
+    secondary: Union[Array3D, Array4D],
+    blend_weight: float = 0.2,
+    *,
+    blend_mode: str = "linear",
+    reference: Optional[Union[Array3D, Array4D]] = None
+) -> Union[Array3D, Array4D]: ...
+def upscale_blended(
+    primary_context: Any,
+    image: Union[Array3D, Array4D],
+    *,
+    blend_model: Optional[Union[str, Path, bytes]] = None,
+    blend_context: Optional[Any] = None,
+    blend_weight: float = 0.2,
+    blend_backend: Optional[Union[BackendTypeLiteral, int]] = None,
+    blend_device_id: Optional[int] = None,
+    blend_mode: str = "linear",
+    **options: Any
+) -> Union[Array3D, Array4D]: ...
+def upscale_image_blended(
+    model_path: Union[str, Path],
+    blend_model_path: Union[str, Path],
+    image: Union[Array3D, Array4D],
+    blend_weight: float = 0.2,
+    scale_mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
+    input_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
+    output_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
+    tiling: Optional[TilingConfig] = None,
+    progress_callback: Optional[Callable[[float], bool]] = None,
+    out_shape: Optional[Tuple[int, int]] = None,
+    lib_path: Optional[str] = None,
+    backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
+    device_id: int = -1,
+    blend_backend: Optional[Union[BackendTypeLiteral, int]] = None,
+    blend_device_id: Optional[int] = None,
+    blend_mode: str = "linear"
 ) -> Union[Array3D, Array4D]: ...
 
 def load_image(path: Union[str, Path]) -> Float32Array: ...
