@@ -152,10 +152,20 @@ class Context:
                              scale_mode: ScaleMode = ScaleMode.BICUBIC,
                              input_dtype: DataType = DataType.FLOAT32,
                              output_dtype: DataType = DataType.FLOAT32,
-                             progress_callback: Optional[Callable[[float], bool]] = None
+                             progress_callback: Optional[Callable[[float], bool]] = None,
+                             blend_model: Optional[Union[str, Path, bytes]] = None,
+                             blend_context: Optional["Context"] = None,
+                             blend_weight: float = 0.2
                              ) -> np.ndarray:
-        """Advanced upscale with full options."""
-    
+        """Advanced upscale with full options (optional two-model blend)."""
+
+    def upscale_blended(self, input_img: np.ndarray,
+                        blend_model: Optional[Union[str, Path, bytes]] = None,
+                        blend_context: Optional["Context"] = None,
+                        blend_weight: float = 0.2,
+                        **options) -> np.ndarray:
+        """Upscale with a second model and blend the outputs."""
+
     def upscale_async(self, input_img: np.ndarray,
                       scale_mode: ScaleMode = ScaleMode.BICUBIC) -> None:
         """Start async upscale."""
@@ -398,6 +408,151 @@ with upscaler.Context() as ctx:
     )
     print()  # Newline after progress
 ```
+
+### Advanced: Blending Two Models
+
+`upscale_blended` (or the `blend_*` options on `upscale_with_options`) runs
+**two models on the same image and blends their outputs**:
+
+```
+result = (1 - blend_weight) * primary_output + blend_weight * secondary_output
+```
+
+- **Primary** = the model loaded in the context you call the method on.
+- **Secondary** = the second model, given by path (`blend_model`) or as an
+  already-loaded context (`blend_context`).
+- `blend_weight` is the secondary's share in `[0, 1]`. The default `0.2`
+  means 80% primary + 20% secondary. `0.0` runs only the primary (the
+  secondary is not even loaded); `1.0` runs only the secondary.
+- Both models must produce the **same output shape** — in practice, the same
+  scale factor (e.g. two different 4x models). Mismatched shapes raise
+  `DimensionMismatchError`; mismatched output dtypes raise `UpscalerError`.
+- `uint8` outputs are blended in float, then rounded and clipped to
+  `[0, 255]`; `float32`/`float16` outputs keep their dtype and are not
+  clipped.
+
+```python
+with upscaler.Context() as ctx:
+    ctx.load_model("models/4xRealWebPhoto_v4_dat2.gguf", upscaler.BackendType.VULKAN, 0)
+
+    output = ctx.upscale_blended(
+        img,  # uint8 HxWx3
+        blend_model="models/4x-UltraSharpV2.gguf",
+        blend_weight=0.2,  # 80% primary + 20% secondary
+        input_dtype=upscaler.DataType.UINT8,
+        output_dtype=upscaler.DataType.UINT8,
+        tiling=tiling,  # optional; applied to both passes
+    )
+```
+
+#### How it runs: order and model loading
+
+The two passes are **sequential**, never parallel, and the secondary model is
+loaded as late as possible:
+
+1. The primary pass runs to completion on the already-loaded primary
+   context. Its output is kept as a numpy array.
+2. Only then is the secondary model loaded (see below) and its pass runs.
+3. The two output arrays are blended and the result is returned.
+
+The secondary model is provided in one of two ways:
+
+| | `blend_model=<path>` | `blend_context=<context>` |
+|---|---|---|
+| Who loads it | The API creates a temporary context of the same class, loads the GGUF, and closes it after the secondary pass | You load it yourself beforehand |
+| Backend/device | Inherited from the primary context, unless `blend_backend` / `blend_device_id` override them | Whatever you loaded it with |
+| Closed by the API | Yes, after the pass | **No** — it stays open under your control |
+| Loaded when | After the primary pass finishes (step 2 above) | Already loaded, before the call |
+
+Exactly one of `blend_model` / `blend_context` must be given.
+
+> **Memory note.** Deferring the secondary load avoids having to *load* both
+> models up front, but the primary context belongs to you and is never closed
+> by the blend, so **both models' weights stay resident during the secondary
+> pass** (plus both output arrays in RAM). On memory-tight devices (e.g.
+> integrated GPUs) that can exhaust device memory mid-pass — weights plus
+> per-context tile-graph caches are retained for both models. Two ways
+> around it: the one-shot utilities below own both contexts and **close the
+> primary (freeing its weights and tile caches) before creating the
+> secondary**, so only one model is resident at a time; or run the models in
+> separate sessions yourself and blend with `blend_upscale_outputs`.
+
+#### Blend modes
+
+`blend_mode` (default `"linear"`) selects how the secondary weight is
+determined. `blend_weight`'s role depends on the mode:
+
+| Mode | Weight | Needs |
+|---|---|---|
+| `"linear"` | Exactly `blend_weight` everywhere (scalar) | — |
+| `"auto"` | One optimal scalar per image: the least-squares weight minimising `‖downscale(blend) − LR‖²`, clipped to `[0, 1]`; falls back to `blend_weight` when the two outputs are indistinguishable after downscaling | LR reference |
+| `"adaptive"` | Per-pixel weight from local back-projection error: each output is downscaled to LR size and compared with the reference, error maps are upscaled/smoothed and combined as inverse-error precisions, then shrunk 75/25 toward `blend_weight` as a global prior | LR reference |
+
+In `upscale_blended` and the one-shot utilities the input image is passed
+as the LR reference automatically. For the low-level
+`blend_upscale_outputs(primary, secondary, blend_weight, blend_mode=..., reference=lr)`
+pass `reference=` yourself; `"auto"`/`"adaptive"` without a reference raise
+`UpscalerError`. The `0.0`/`1.0` single-model shortcuts only apply to
+`"linear"`.
+
+```python
+output = ctx.upscale_blended(img, blend_model="second.gguf", blend_mode="auto")
+output = ctx.upscale_blended(img, blend_model="second.gguf", blend_mode="adaptive", blend_weight=0.2)
+```
+
+#### Options forwarded to both passes
+
+`scale_mode`, `input_dtype`, `output_dtype`, `out_shape` and `tiling` are
+forwarded to `upscale_with_options` on **both** contexts — an explicit
+`tiling` config therefore applies to both passes (suggest one per model with
+`suggest_tiling` if the models have very different memory profiles, and pass
+the contexts via `blend_context`).
+
+A `progress_callback` reports progress over the **combined** run: the primary
+pass maps to `[0, 0.5]` and the secondary pass to `[0.5, 1]` (returning
+`False` cancels, as usual).
+
+#### One-shot and low-level forms
+
+```python
+# One-shot: both models named, no long-lived context
+output = upscaler.upscale_image_blended(
+    "models/4xRealWebPhoto_v4_dat2.gguf",
+    "models/4x-UltraSharpV2.gguf",
+    img,
+    blend_weight=0.2,
+)
+```
+
+`upscale_image_with_options(..., blend_model=..., blend_weight=...)` and
+`upscale_file(..., blend_model=..., blend_weight=...)` accept the same
+options; these one-shot forms close the primary context before the secondary
+is created (see the memory note above). To blend manually with only one
+model resident at a time, run each model in its own session and combine the
+arrays with `upscaler.blend_upscale_outputs(primary, secondary, blend_weight)`:
+
+```python
+with upscaler.Context() as ctx:
+    ctx.load_model("models/4xRealWebPhoto_v4_dat2.gguf")
+    out_a = ctx.upscale_with_options(img, tiling=tiling)
+# ctx closed: first model's weights freed here
+
+with upscaler.Context() as ctx:
+    ctx.load_model("models/4x-UltraSharpV2.gguf")
+    out_b = ctx.upscale_with_options(img, tiling=tiling)
+
+output = upscaler.blend_upscale_outputs(out_a, out_b, 0.2)
+```
+
+The same blending API is available on the pybind11 binding
+(`ctx.upscale_blended(...)` / `ctx.upscale_with_options(..., blend_model=...)`
+/ `upscaler.upscale_blended(ctx, img, ...)`).
+
+> **Do not average GGUF weights to mix two models.** Weight averaging only
+> works for models fine-tuned from a shared checkpoint; independently trained
+> networks have unrelated hidden-unit permutations, and lerping their weights
+> collapses the output toward a washed-out constant (low contrast, lifted
+> blacks). Blend outputs instead.
 
 ### Advanced: Async Processing
 ```python

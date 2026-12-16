@@ -55,9 +55,8 @@ dependencies = [
 web = ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6"]
 gui = ["pillow>=9.0"]
 pybind11 = ["pybind11>=2.10"]
-dev = ["pytest", "black", "mypy", "pytest-cov"]
+dev = ["pytest", "black", "mypy", "pytest-cov", "torch>=2.4.1", "gguf>=0.18.0", "safetensors>=0.5.3"]
 all = ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6", "pillow>=9.0", "pybind11>=2.10"]
-dynamic = ["version"]
 
 [project.urls]
 Homepage = "https://github.com/jonathan/upscaler-lib"

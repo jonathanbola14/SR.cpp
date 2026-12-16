@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from time import time
 
 import numpy as np
 import PIL
@@ -11,59 +12,82 @@ ROOT = Path(__file__).resolve().parents[2]
 # adds it via pyproject's pythonpath, but a plain `python3 <script>` does not.
 sys.path.insert(0, str(ROOT / "bindings/python"))
 
-import upscaler as upscaler
+import upscaler
 from upscaler.ctypes_bindings.exceptions import UpscalerError
 
-with upscaler.Context() as ctx:
-    pil = PIL.Image
+PRIMARY_MODEL = ROOT / "models/4x-UltraSharpV2.gguf"
+# Set to None to run only the primary model.
+SECONDARY_MODEL = None  # ROOT / "models/4x-UltraSharpV2.gguf"
+BLEND_WEIGHT = 0.4  # 60% primary + 40% secondary (output blend, not weights)
 
-    print(f"backend type: {upscaler.__backend__}")
-    ctx.load_model(str(ROOT / "models/4x-UltraSharpV2.gguf"), upscaler.BackendType.VULKAN, 0)
+pil = PIL.Image
+print(f"backend type: {upscaler.__backend__}")
 
-    file = pil.open(ROOT / "assets/foto.jpg")
+file = pil.open("assets/gato.jpg")
+img = np.array(file.convert("RGB"), dtype=np.uint8)
+print(img.dtype)
 
-    img = np.array(file.convert("RGB"), dtype=np.uint8)
+backend_cfg = upscaler.BackendConfig()
+processing_cfg = upscaler.ProcessingConfig(
+    input_dtype=upscaler.DataType.UINT8,
+    output_dtype=upscaler.DataType.UINT8,
+)
+performance_cfg = upscaler.PerformanceConfig(12)
+config = upscaler.UpscalerConfig(backend_cfg, processing_cfg, performance_cfg)
 
-    print(img.dtype)
 
-    # Explicit tiling for determinism across devices. (suggest_tiling used
-    # to return a config that failed with GRAPH_BUILD_FAILED on the RADV
-    # Renoir iGPU — phantom sliver tiles from the old grid-count formula;
-    # the coverage-based grid in process_tiled/tiling.cpp fixed that.)
-    tiling = upscaler.TilingConfig(
-        tile_width=128,
-        tile_height=128,
-        tile_overlap=16,
-        pipeline_depth=1,
-        batch_size=1,
-    )
+def progress(p):
+    print(f"\rProgress: {p * 100:.1f}%", end="", flush=True)
+    return True
 
-    def progress(p):
-        print(f"\rProgress: {p * 100:.1f}%", end="", flush=True)
-        return True
 
-    backend_cfg = upscaler.BackendConfig()
-    processing_cfg = upscaler.ProcessingConfig(
-        input_dtype=upscaler.DataType.UINT8,
-        output_dtype=upscaler.DataType.UINT8,
-    )
+def upscale_one(model_path, progress_offset):
+    """Upscale with one model in its own context, closed on return.
 
-    performance_cfg = upscaler.PerformanceConfig(12)
+    Running the models in separate contexts (instead of keeping the primary
+    loaded while the secondary runs, as ctx.upscale_blended(blend_model=...)
+    does) means only one model's weights/tile caches are resident at a time.
+    On the RADV Renoir iGPU, keeping both DAT models loaded exhausted device
+    memory during the second pass ("Failed to upload model weights to GPU"
+    followed by a Vulkan device-lost abort).
+    """
+    with upscaler.Context() as ctx:
+        ctx.load_model(str(model_path), upscaler.BackendType.VULKAN, 0)
+        ctx.from_config(config)
 
-    config = upscaler.UpscalerConfig(backend_cfg, processing_cfg, performance_cfg)
+        # Suggest tiling per model, with only that model resident.
+        tiling = ctx.suggest_tiling(img.shape[1], img.shape[0])
 
-    ctx.from_config(config)
+        # tiling = upscaler.TilingConfig(256, 256, 64,)
 
-    try:
+        def mapped_progress(p):
+            return progress(p)
+
         output = ctx.upscale_with_options(
             img,
             input_dtype=upscaler.DataType.UINT8,
             output_dtype=upscaler.DataType.UINT8,
             tiling=tiling,
-            progress_callback=progress,
+            progress_callback=mapped_progress,
         )
+        return output, ctx.model_type_name
 
-    except UpscalerError as e:
-        raise SystemExit(f"Falha ao ampliar a imagem: {e}") from e
 
-    pil.fromarray(output).save(ROOT / "assets/foto_upscaled.png")
+try:
+    start = time()
+    output, model_type_name = upscale_one(PRIMARY_MODEL, 0.0)
+
+    if SECONDARY_MODEL is not None:
+        secondary_output, _ = upscale_one(SECONDARY_MODEL, 0.5)
+        # Blend pixels, not weights: averaging the GGUF weights of
+        # independently trained models collapses the output toward a
+        # washed-out constant.
+        output = upscaler.blend_upscale_outputs(output, secondary_output, BLEND_WEIGHT)
+
+    total = time() - start
+    minutos, segundos = divmod(int(total), 60)
+    print(f"\nTempo total: {minutos}:{segundos:02d}")
+except UpscalerError as e:
+    raise SystemExit(f"Falha ao ampliar a imagem: {e}")
+
+pil.fromarray(output).save(ROOT / f"assets/gato_upscaled_{model_type_name}.png")
