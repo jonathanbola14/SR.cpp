@@ -1,0 +1,139 @@
+# Standalone pyproject.toml das bindings Python.
+#
+# Uso:
+#   pip install -e bindings/python            # a partir da raiz do repo
+#   pip install -e .                          # a partir desta pasta
+#
+# O pyproject.toml da raiz continua sendo a fonte das ferramentas do repo
+# (pytest/black/mypy/coverage executados a partir da raiz). Este arquivo
+# apenas torna bindings/python instalável por si só.
+#
+# Nota: o módulo pybind11 (_upscaler*.so) NÃO é compilado pelo pip — ele é
+# pré-compilado pelo CMake (BUILD_PYTHON=ON, ver upscaler/pybind11/CMakeLists.txt
+# e bindings/python/CMakeLists.txt) e incluído via [tool.setuptools.package-data]
+# quando presente. Sem ele, o pacote instala só a parte ctypes (build padrão).
+#
+# Manter em sincronia: version aqui, no pyproject.toml da raiz e em
+# upscaler/__init__.py (__version_info__).
+
+[build-system]
+requires = [
+    "setuptools>=61.0",
+    "wheel>=0.37",
+]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "upscaler"
+version = "0.2.0"
+description = "Python bindings for upscaler library - High-quality image upscaling with multiple backends"
+# Sem `readme`: o setuptools rejeita caminho fora da raiz do projeto
+# (../../README.md da raiz do repo). O pyproject.toml raiz mantém o readme.
+requires-python = ">=3.8"
+license = {text = "MIT"}
+authors = [
+    {name = "Jonathan", email = "jonathan@example.com"},
+]
+maintainers = [
+    {name = "Jonathan", email = "jonathan@example.com"},
+]
+keywords = [
+    "upscaling",
+    "super-resolution",
+    "image-processing",
+    "vulkan",
+    "cuda",
+    "ggml",
+    "realesrgan",
+    "esrgan",
+    "waifu2x",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: C++",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy>=1.21",
+]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6"]
+gui = ["pillow>=9.0"]
+pybind11 = ["pybind11>=2.10"]
+dev = ["pytest", "black", "mypy", "pytest-cov"]
+all = ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6", "pillow>=9.0", "pybind11>=2.10"]
+
+[project.urls]
+Homepage = "https://github.com/jonathan/upscaler-lib"
+Repository = "https://github.com/jonathan/upscaler-lib"
+Issues = "https://github.com/jonathan/upscaler-lib/issues"
+Documentation = "https://github.com/jonathan/upscaler-lib/blob/main/README.md"
+
+# O pacote `upscaler` está diretamente nesta pasta (bindings/python/upscaler).
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["upscaler*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.pyi", "*.so", "*.dylib", "*.dll", "*.pyd"]
+
+# Config do pytest quando executado a partir desta pasta.
+# A partir da raiz, o pyproject.toml raiz continua valendo
+# (testpaths = ["tests/python"], pythonpath = ["bindings/python"]).
+[tool.pytest.ini_options]
+testpaths = ["../../tests/python"]
+pythonpath = ["."]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"
+
+[tool.black]
+line-length = 100
+target-version = ['py38']
+include = '\.py$'
+exclude = '''
+/(
+    \.git
+  | \.hg
+  | \.mypy_cache
+  | \.tox
+  | \.venv
+  | _build
+  | buck-out
+  | build
+  | dist
+)
+'''
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+ignore_missing_imports = true
+namespace_packages = true
+explicit_package_bases = true
+
+[tool.coverage.run]
+source = ["upscaler"]
+omit = ["*/test_*.py", "*/__main__.py"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]
