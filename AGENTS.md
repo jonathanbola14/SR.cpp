@@ -14,9 +14,10 @@ cmake --build . -j$(nproc)
 - **`BUILD_PYTHON` fails soft**: if pybind11 is missing, CMake prints a warning, sets
   `BUILD_PYTHON=OFF` and the build still succeeds — you silently get no `_upscaler` module.
   Check the configure log if pybind11 tests are expected to run.
-- CMake picks `Python3` from PATH by default; to build the pybind11 module for the repo
-  `.venv`, pass `-DPython3_EXECUTABLE=$PWD/.venv/bin/python` — otherwise you get a module
-  for the system interpreter that the venv's pytest cannot import.
+- CMake picks `Python3` from PATH by default; the pybind11 module must be built for the
+  interpreter that runs pytest (here: system python3 — the repo `.venv` has no pytest and is
+  only for `convert_model.py`/torch). If CMake picks another Python, pass
+  `-DPython3_EXECUTABLE=<that python>`.
 - Setup for dev tools: `pip install -e ".[dev]"` (pytest, black, mypy, pytest-cov).
 
 ## Test
@@ -42,9 +43,21 @@ Test quirks:
 - Tests use `BackendType.AUTO`, so they may run on Vulkan. They write `test_output_*.ppm`
   into the CWD (gitignored).
 - Models (`*.gguf`, `*.pth`) are gitignored — never expect them in a fresh clone.
+- **Release builds compile `assert()` out entirely** (`CMAKE_BUILD_TYPE=Release` → `NDEBUG`):
+  never put side-effecting calls inside `assert(...)` in `tests/cpp/test_api.cpp` — the call
+  vanishes and the test passes vacuously (this silently neutered the band-store test once).
+  Hoist to a bool temp, then assert/REQUIRE on the value (see `ARENA_REQUIRE` in
+  `test_shared_weight_arena`).
+- In this environment run pytest via the system binary (`/home/jonathan/.local/bin/pytest`,
+  system python3) from the repo root; the repo `.venv` has no pytest.
+- `run_subprocess` snippets in `test_perf_items.py` spawn a fresh `python3 -c` without the
+  pyproject `pythonpath`: they must `sys.path.insert(0, "<repo>/bindings/python")` themselves.
 
 ## Key architecture
 
+- `graphify-out/graph.json` (gitignored; absent in a fresh clone) is a prebuilt code graph —
+  query it first for structural questions (defs/callers/chain) instead of raw scanning, and
+  trust checked source over a stale graph.
 - **ggml is vendored as tracked files** (`add_subdirectory(ggml)`), not a submodule.
   The root `CMakeLists.txt` defines `GGML_MAX_NAME=256` *before* adding it — tensor names
   ≥ 64 chars (DAT, RealPLKSR) depend on this; don't remove or move it. Backend options
@@ -81,12 +94,34 @@ Test quirks:
   per-call peak), freed in `upscaler_free()`. `process_tiled()` borrows them — **do not free** cached graphs
   in its cleanup. Single-tile slots retain their NHWC tile in `slot->input_buffer` at submit time so stitch
   doesn't re-extract it; batched slots (`batch_size > 1`) still re-extract per tile at stitch.
-- **`upscaler_process_with_options()` without tiling delegates to `upscaler_process_ex()`** (graph cache by
-  shape/mode + persistent `scratch_input`/`scratch_output` on the ctx, freed in `upscaler_free()`). The
-  cached graph's weights live in a persistent backend buffer (`graph_weight_buffer`, allocated via
-  `upscaler_alloc_weight_buffer()` before `ggml_gallocr_alloc_graph`, freed on rebuild/async/free) —
-  otherwise gallocr reuses the weight buffers for intermediates and cache-hit replays read garbage.
-  Don't rebuild the graph there — it also must not free `compute_ctx` behind `process_ex`'s cache.
+- **Shared weight arena** (`weight_loading.cpp`): one deduplicated, uploaded-once backend copy of every
+  weight payload per context (`ctx->shared_weight_registry`, append-only segments, freed by
+  `upscaler_free_shared_weights()` in `upscaler_free()`). `upscaler_alloc_weight_buffer()` *binds* each
+  graph's weight tensors into arena slots (`WeightInfo::shared_entry`; graphs own no weight buffer in
+  this mode — `tg->weight_buffer`/`graph_weight_buffer` stay NULL) and `upscaler_load_model_weights()`
+  skips already-uploaded payloads. Key = model tensor + legacy/packed transform flags + dst shape/type;
+  generated constants (DAT window plans, folded BN) key by payload hash, so different tile shapes
+  correctly miss. `UPSCALER_SHARED_WEIGHTS=0` restores per-graph buffers. The old load-time GPU upload
+  was dead code (its alloc plan only sizes `data == NULL` tensors) and was removed — don't resurrect it.
+- **`upscaler_process_with_options()` without tiling delegates to the typed core `process_ex_impl()`**
+  in `process_api.cpp` (**`upscaler_process_ex()` is its FLOAT32/FLOAT32 wrapper**): graph cache by
+  shape/mode. Eligible layouts (direct/packed, mirroring `upscaler_store_model_output_band`) take the
+  **banded host-IO path** (`banded_upload_input`/`banded_download_and_store`, ~4 MiB plane-row bands
+  through transient staging, dtypes converted per band — no full-frame float copies on either side);
+  everything else falls back to the retained `scratch_input`/`scratch_output` + full-frame conversions
+  (legacy only). The 0.5 progress point fires inside the core after compute, before the caller's
+  output is touched. Don't rebuild the graph there — it also must not free `compute_ctx` behind the cache.
+- **Explicit output size**: `upscaler_process_options.out_H/out_W` (appended at the struct end — ABI;
+  both 0 = derive from model scale, both-or-neither otherwise) is honored by the non-tiled core;
+  non-scale sizes with tiling are rejected (`INVALID_ARGUMENT`). Both bindings MUST populate them from
+  `out_shape` (ctypes: `structs.py` mirror + `context_upscale.py`; pybind: `context.cpp`) — forgetting
+  it writes scale-sized output into the explicit-sized buffer (heap overflow when explicit < scale
+  size, garbage tail when larger; this was the long-standing item3 bug).
+- **Cancel (Ctrl+C) plumbing is uncommitted WIP**: `upscaler_check_cancelled()`/`UpscalerCancelGuard`
+  are declared in the working-tree `upscaler_internal.h` and defined in untracked
+  `src/core/cancel_signal.cpp` (also added to the working `CMakeLists.txt`). Committed code must NOT
+  call them (committed `process_api.cpp` deliberately strips those checks — keep it that way when
+  recommitting; the cancel tests in `test_perf_items.py` fail on the committed tree until it lands).
 - **Auto-tiling estimates are cached** (`tiling.cpp`): `upscaler_estimate_tile_memory()` results are memoised
   on the ctx (`tile_mem_cache`, keyed by `(tw, th, scale, mode)`, 32-entry LRU, successes only) because each
   probe builds a graph and reserves backend buffers. The device-memory budget itself is queried fresh on
@@ -96,9 +131,9 @@ Test quirks:
   `UPSCALER_DAT_DEBUG=1` (DAT tensor dumps), `UPSCALER_PIPELINE_DEPTH=1..4`,
   `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile non-finite scan + fresh-graph retry when stitching),
   `UPSCALER_FEATHER=0` (disable overlap feathering; legacy hard midpoint crop),
-  `UPSCALER_TILE_GRAPH_CACHE_BYTES=N` (soft cap on retained tile-graph cache device bytes — gallocr arena + weight buffer per graph; `0` disables, default 512 MiB; never evicts the 3 most recently used graphs, so one call's working set always fits),
+  `UPSCALER_TILE_GRAPH_CACHE_BYTES=N` (soft cap on retained tile-graph cache device bytes — per-graph gallocr arena; shared-arena weights are counted once on the ctx instead; `0` disables, default 512 MiB; never evicts the 3 most recently used graphs, so one call's working set always fits),
   `UPSCALER_SHARED_WEIGHTS=0` (disable the shared weight arena: per-graph weight buffers with a full upload per graph build, the pre-arena behavior),
-  `UPSCALER_BANDED_IO=0` (disable banded host IO in `upscaler_process_ex`: full-frame scratch transpose/download instead of plane row-band staging),
+  `UPSCALER_BANDED_IO=0` (disable banded host IO in the non-tiled path: full-frame scratch transpose/download + full-frame dtype conversion instead of plane row-band staging),
   `UPSCALER_TILING_PERF_PROBE=1` (opt-in: time candidate tiles in `suggest_tiling` and pick by throughput),
   `UPSCALER_NUM_THREADS=N` (CPU thread count).
 - **CPU thread count**: effective = `upscaler_set_num_threads()` > `UPSCALER_NUM_THREADS` env >
@@ -266,6 +301,15 @@ Scale factors above are the *documented* ones; the loader only requires `> 0`.
 
 Weight lookup is **exact-name only** (`create_weight_tensor` → `ggml_get_tensor`): no
 fallback, no renaming. Wrong name or shape → hard load failure.
+
+## Committing from a dirty tree
+
+- This repo's working tree habitually carries large uncommitted WIP mixed into the same files as
+  committed work. **Never `git add` such files wholesale.** Stage by reconstructing intermediate
+  versions from `HEAD` (`git show HEAD:<file>` + targeted substitutions, staged via
+  `git hash-object -w` + `git update-index --cacheinfo`) or by applying hunk-filtered patches
+  (`git apply --cached`). Then verify the *committed* tree standalone in a separate worktree
+  (full build + tests) — it differs from the working tree by design.
 
 ## References
 
