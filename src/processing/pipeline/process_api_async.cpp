@@ -11,6 +11,7 @@
 int upscaler_process_async(struct upscaler_context *ctx, const float *input, int N, int H, int W,
                            int C, float *output, int out_H, int out_W, upscaler_scale_mode mode)
 {
+    UpscalerCancelGuard cancel_guard;
     upscaler_clear_error();
 
     if (!ctx || !ctx->initialized)
@@ -40,6 +41,10 @@ int upscaler_process_async(struct upscaler_context *ctx, const float *input, int
         upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
                            "Wait for the pending async operation before starting another");
         return UPSCALER_ERROR_INVALID_ARGUMENT;
+    }
+    if (int rc = upscaler_check_cancelled())
+    {
+        return rc;
     }
 
     // Ensure compute context is fresh for async operation. Invalidate the
@@ -135,6 +140,14 @@ int upscaler_process_async(struct upscaler_context *ctx, const float *input, int
         return UPSCALER_ERROR_INVALID_ARGUMENT;
     }
 
+    // Abort before submitting if Ctrl+C arrived during graph build: the
+    // flag would otherwise be cleared by upscaler_wait()'s guard on entry
+    // and the completed result delivered despite the cancellation.
+    if (int rc = upscaler_check_cancelled())
+    {
+        return rc;
+    }
+
     size_t input_count = (size_t)N * H * W * C;
     float *ggml_input = (float *)malloc(input_count * sizeof(float));
     float *input_copy = (float *)malloc(input_count * sizeof(float));
@@ -195,6 +208,7 @@ int upscaler_process_async_with_options(struct upscaler_context *ctx, const void
                                         int H, int W, int C, void *output,
                                         const upscaler_process_options *options)
 {
+    UpscalerCancelGuard cancel_guard;
     upscaler_clear_error();
 
     if (!ctx || !ctx->initialized)
@@ -231,6 +245,7 @@ int upscaler_process_async_with_options(struct upscaler_context *ctx, const void
 
 int upscaler_wait(struct upscaler_context *ctx)
 {
+    UpscalerCancelGuard cancel_guard;
     upscaler_clear_error();
 
     if (!ctx || !ctx->initialized)
@@ -252,6 +267,21 @@ int upscaler_wait(struct upscaler_context *ctx)
 
     if (ctx->async_pending)
     {
+        // The backend is synchronized by now, so dropping the pending
+        // operation cannot race in-flight compute against the caller's
+        // output buffer. A Ctrl+C received while waiting discards the
+        // result instead of downloading/storing it.
+        if (upscaler_cancel_requested_internal())
+        {
+            free(ctx->async_input_copy);
+            ctx->async_input_copy = NULL;
+            ctx->async_output = NULL;
+            ctx->async_pending = false;
+            ctx->compute_ctx_dirty = true;
+            upscaler_set_error(UPSCALER_ERROR_PROGRESS_CANCELLED,
+                               "Operation cancelled by user (Ctrl+C)");
+            return UPSCALER_ERROR_PROGRESS_CANCELLED;
+        }
         size_t output_size = ggml_nbytes(ctx->output_tensor);
         float *model_output = (float *)malloc(output_size);
         if (!model_output)

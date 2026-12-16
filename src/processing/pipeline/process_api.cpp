@@ -12,6 +12,7 @@
 int upscaler_process(struct upscaler_context *ctx, const float *input, int N, int H, int W, int C,
                      float *output)
 {
+    UpscalerCancelGuard cancel_guard;
     upscaler_clear_error();
 
     if (!ctx || !ctx->initialized)
@@ -115,6 +116,10 @@ namespace
                                             (size_t)rows * W * sizeof(float));
                 }
                 upscaler_profile_accum(&g_profile_data.input_upload_ms, t0);
+                if (int rc = upscaler_check_cancelled())
+                {
+                    return rc;
+                }
             }
         }
         return UPSCALER_SUCCESS;
@@ -124,8 +129,8 @@ namespace
     // output into staging and convert each band directly into the caller's
     // output (one batch element at a time, so bands land at their final
     // NHWC offsets). `direct` selects the layout exactly as
-    // upscaler_store_model_output_band does. Returns UPSCALER_SUCCESS or
-    // UPSCALER_ERROR_GRAPH_COMPUTE_FAILED on layout mismatch.
+    // upscaler_store_model_output_band does. Returns UPSCALER_SUCCESS, a
+    // cancel code, or UPSCALER_ERROR_GRAPH_COMPUTE_FAILED on layout mismatch.
     // Typed outputs are converted per band from `band_float`; typed inputs
     // (packed residual only) are converted per band into `tmp`.
     int banded_download_and_store(struct upscaler_context *ctx, struct ggml_tensor *output_tensor,
@@ -176,6 +181,10 @@ namespace
                     {
                         upscaler_convert_output_from_float32(band_float, band_out, 1, rows, out_W,
                                                              out_C, output_dtype);
+                    }
+                    if (int rc = upscaler_check_cancelled())
+                    {
+                        return rc;
                     }
                 }
             }
@@ -230,6 +239,10 @@ namespace
                     upscaler_convert_output_from_float32(band_float, band_out, 1, rows * scale,
                                                          out_W, out_C, output_dtype);
                 }
+                if (int rc = upscaler_check_cancelled())
+                {
+                    return rc;
+                }
             }
         }
         return UPSCALER_SUCCESS;
@@ -249,6 +262,7 @@ static int process_ex_impl(struct upscaler_context *ctx, const void *input,
                            upscaler_scale_mode mode, upscaler_progress_callback progress_cb,
                            void *progress_user_data)
 {
+    UpscalerCancelGuard cancel_guard;
     upscaler_clear_error();
 
     if (!ctx || !ctx->initialized)
@@ -280,6 +294,10 @@ static int process_ex_impl(struct upscaler_context *ctx, const void *input,
         return UPSCALER_ERROR_CHANNEL_MISMATCH;
     }
 
+    if (int rc = upscaler_check_cancelled())
+    {
+        return rc;
+    }
 
     bool own_profile = !upscaler_profile_enabled;
     if (own_profile)
@@ -413,6 +431,12 @@ static int process_ex_impl(struct upscaler_context *ctx, const void *input,
         ctx->graph_cached = true;
     }
 
+    // Covers a Ctrl+C received during a first-call graph build/weight
+    // upload: bail out before uploading input or computing.
+    if (int rc = upscaler_check_cancelled())
+    {
+        return rc;
+    }
 
     // Banded host IO eligibility: decided from the output tensor shape,
     // mirroring upscaler_store_model_output_band's layout checks. When
@@ -594,6 +618,14 @@ static int process_ex_impl(struct upscaler_context *ctx, const void *input,
     }
     upscaler_profile_accum(&g_profile_data.compute_ms, t0);
 
+    // A single graph compute cannot be interrupted mid-flight, but a
+    // Ctrl+C received during it must still discard the result instead of
+    // reporting success.
+    if (int rc = upscaler_check_cancelled())
+    {
+        free_io_buffers();
+        return rc;
+    }
 
     // Mid-point progress: firing before download/store keeps the old
     // contract that a cancel here leaves the caller's output untouched.
@@ -648,6 +680,13 @@ static int process_ex_impl(struct upscaler_context *ctx, const void *input,
         }
     }
 
+    // A Ctrl+C landing during download/store (after the post-compute
+    // check) still cancels instead of reporting success.
+    if (int rc = upscaler_check_cancelled())
+    {
+        free_io_buffers();
+        return rc;
+    }
 
     free_io_buffers();
 
@@ -670,6 +709,7 @@ int upscaler_process_with_options(struct upscaler_context *ctx, const void *inpu
                                   int W, int C, void *output,
                                   const upscaler_process_options *options)
 {
+    UpscalerCancelGuard cancel_guard;
     upscaler_clear_error();
 
     if (!ctx || !ctx->initialized)
@@ -757,6 +797,10 @@ int upscaler_process_with_options(struct upscaler_context *ctx, const void *inpu
     // full-frame float copies are materialized; it fires the 0.5
     // progress point after compute, before the caller's output is
     // touched.
+    if (int rc = upscaler_check_cancelled())
+    {
+        return rc;
+    }
     if (options->progress_cb && !options->progress_cb(0.0f, options->progress_user_data))
     {
         upscaler_set_error(UPSCALER_ERROR_PROGRESS_CANCELLED,

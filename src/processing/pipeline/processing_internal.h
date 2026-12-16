@@ -111,7 +111,7 @@ struct upscaler_async_slot
     struct upscaler_tile_graph *graph; // Borrowed graph for this tile
 };
 
-void upscaler_async_slot_init(struct upscaler_async_slot *slot, size_t max_tile_input_size,
+bool upscaler_async_slot_init(struct upscaler_async_slot *slot, size_t max_tile_input_size,
                               size_t max_tile_output_size, int batch_size);
 void upscaler_async_slot_free(struct upscaler_async_slot *slot);
 int upscaler_async_slot_submit(struct upscaler_async_slot *slot, struct upscaler_context *ctx,
