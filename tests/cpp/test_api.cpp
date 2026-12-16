@@ -588,11 +588,20 @@ void test_store_model_output_band_equivalence()
 
         std::vector<float> full((size_t)bc.N * out_H * out_W * bc.C);
         std::vector<float> band((size_t)bc.N * bc.band_rows * out_W * bc.C, -99.0f);
-        assert(upscaler_store_model_output(uctx, output_tensor, model.data(), input.data(), bc.N,
-                                           bc.H, bc.W, bc.C, out_H, out_W, full.data()));
-        assert(upscaler_store_model_output_band(uctx, output_tensor, model.data(), input.data(),
-                                                bc.N, bc.H, bc.W, bc.C, out_H, out_W, band.data(),
-                                                bc.band_y0, bc.band_rows));
+        // Calls stay out of assert(): this suite is often built
+        // Release/NDEBUG, where assert(call) would skip the call entirely.
+        const bool full_ok = upscaler_store_model_output(uctx, output_tensor, model.data(),
+                                                         input.data(), bc.N, bc.H, bc.W, bc.C,
+                                                         out_H, out_W, full.data());
+        const bool band_ok = upscaler_store_model_output_band(
+            uctx, output_tensor, model.data(), input.data(), bc.N, bc.H, bc.W, bc.C, out_H, out_W,
+            band.data(), bc.band_y0, bc.band_rows, 0, (int)output_tensor->ne[1]);
+        if (!full_ok || !band_ok)
+        {
+            fprintf(stderr, "band store failed (packed=%d band_y0=%d)\n", (int)bc.packed,
+                    bc.band_y0);
+            abort();
+        }
 
         for (int n = 0; n < bc.N; n++)
         {
@@ -604,8 +613,51 @@ void test_store_model_output_band_equivalence()
                     band.data() + ((size_t)n * bc.band_rows + ly) * out_W * bc.C;
                 for (int i = 0; i < out_W * bc.C; i++)
                 {
-                    assert(band_row[i] == full_row[i]);
+                    if (band_row[i] != full_row[i])
+                    {
+                        fprintf(stderr, "band/full mismatch (packed=%d band_y0=%d)\n",
+                                (int)bc.packed, bc.band_y0);
+                        abort();
+                    }
                 }
+            }
+        }
+
+        // Rebasing: the same band read from a plane-sliced local buffer
+        // (model_y0/plane_rows) must match the full-buffer band exactly.
+        {
+            const int in_row_begin = bc.packed ? bc.band_y0 / bc.scale : bc.band_y0;
+            int in_row_end = bc.packed ? (bc.band_y0 + bc.band_rows + bc.scale - 1) / bc.scale
+                                       : bc.band_y0 + bc.band_rows;
+            if (bc.packed && in_row_end > bc.H)
+            {
+                in_row_end = bc.H;
+            }
+            const int plane_rows = in_row_end - in_row_begin;
+            const int plane_W = bc.packed ? bc.W : out_W;
+            const int full_rows = bc.packed ? bc.H : out_H;
+            std::vector<float> local((size_t)bc.N * model_C * plane_rows * plane_W, -99.0f);
+            for (int n = 0; n < bc.N; n++)
+            {
+                for (int p = 0; p < model_C; p++)
+                {
+                    const float *src_plane = model.data() +
+                                             ((size_t)n * model_C + p) * full_rows * plane_W +
+                                             (size_t)in_row_begin * plane_W;
+                    float *dst_plane =
+                        local.data() + ((size_t)n * model_C + p) * plane_rows * plane_W;
+                    memcpy(dst_plane, src_plane, (size_t)plane_rows * plane_W * sizeof(float));
+                }
+            }
+            std::vector<float> band2((size_t)bc.N * bc.band_rows * out_W * bc.C, -99.0f);
+            const bool rebased_ok = upscaler_store_model_output_band(
+                uctx, output_tensor, local.data(), input.data(), bc.N, bc.H, bc.W, bc.C, out_H,
+                out_W, band2.data(), bc.band_y0, bc.band_rows, in_row_begin, plane_rows);
+            if (!rebased_ok || band != band2)
+            {
+                fprintf(stderr, "rebased band mismatch (packed=%d band_y0=%d band_rows=%d)\n",
+                        (int)bc.packed, bc.band_y0, bc.band_rows);
+                abort();
             }
         }
 

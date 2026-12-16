@@ -39,11 +39,17 @@ bool upscaler_store_model_output(struct upscaler_context *ctx, struct ggml_tenso
 // Banded variant of upscaler_store_model_output: converts only output rows
 // [band_y0, band_y0+band_rows) of the same layout conversion into `output`
 // (packed [N][band_rows][out_W][out_C]), so stitching can work in row bands
-// instead of materializing a full-tile NHWC buffer.
+// instead of materializing a full-tile NHWC buffer. `model_output` holds
+// plane-major rows [model_y0, model_y0+model_plane_rows) of the ggml
+// output tensor (plane stride model_plane_rows*model_W); tile stitching
+// passes a full tile buffer (model_y0=0, model_plane_rows=model_H), the
+// sync IO path passes a rebased band buffer (packed: model_y0 is the first
+// input row of the band; direct: model_y0 == band_y0).
 bool upscaler_store_model_output_band(struct upscaler_context *ctx,
                                       struct ggml_tensor *output_tensor, const float *model_output,
                                       const float *input, int N, int H, int W, int C, int out_H,
-                                      int out_W, float *output, int band_y0, int band_rows);
+                                      int out_W, float *output, int band_y0, int band_rows,
+                                      int model_y0, int model_plane_rows);
 
 // ---- tile_graph.cpp ----
 size_t upscaler_compute_context_size(const struct upscaler_context *ctx);

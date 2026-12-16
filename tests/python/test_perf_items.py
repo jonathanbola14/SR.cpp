@@ -391,6 +391,33 @@ def test_item3_explicit_out_shape_repeat_stable(ctx_auto):
         assert np.array_equal(a, b), mode_name
 
 
+def test_item3_banded_io_matches_legacy():
+    """Banded host IO in process_ex (default) must be bit-identical to the
+    legacy full-frame scratch path (UPSCALER_BANDED_IO=0), across the
+    plain (direct-layout fallback graph) and explicit-out_shape calls.
+    The 512x768 frame forces multiple ~4 MiB IO bands on output."""
+    code = (
+        "import hashlib, sys, numpy as np\n"
+        f"sys.path.insert(0, {str(REPO_ROOT / 'bindings' / 'python')!r})\n"
+        "import upscaler\n"
+        "ctx = upscaler.UpscalerContext()\n"
+        f"ctx.load_model({str(MODEL_PATH)!r})\n"
+        "rng = np.random.default_rng(4)\n"
+        "img = rng.random((512, 768, 3)).astype(np.float32)\n"
+        "plain = ctx.upscale(img)\n"
+        "expl = ctx.upscale_with_options(img, out_shape=(900, 1100))\n"
+        "batch = np.stack([img[:64, :64], img[64:128, :64]])\n"
+        "bout = ctx.upscale(batch)\n"
+        "for name, arr in [('plain', plain), ('expl', expl), ('batch', bout)]:\n"
+        "    print(name, arr.shape, hashlib.sha256(arr.tobytes()).hexdigest())\n"
+    )
+    on = run_subprocess(code)
+    off = run_subprocess(code, env={"UPSCALER_BANDED_IO": "0"})
+    assert on.returncode == 0, on.stderr[-2000:]
+    assert off.returncode == 0, off.stderr[-2000:]
+    assert on.stdout == off.stdout, (on.stdout, off.stdout)
+
+
 def test_item3_dtype_uint8_roundtrip(ctx_auto):
     """uint8 in/out through the conversion buffer matches the float path
     (within quantization) and preserves constants exactly."""

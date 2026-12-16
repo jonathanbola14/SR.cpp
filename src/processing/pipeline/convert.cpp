@@ -170,14 +170,16 @@ bool upscaler_store_model_output(struct upscaler_context *ctx, struct ggml_tenso
 bool upscaler_store_model_output_band(struct upscaler_context *ctx,
                                       struct ggml_tensor *output_tensor, const float *model_output,
                                       const float *input, int N, int H, int W, int C, int out_H,
-                                      int out_W, float *output, int band_y0, int band_rows)
+                                      int out_W, float *output, int band_y0, int band_rows,
+                                      int model_y0, int model_plane_rows)
 {
     const int model_W = (int)output_tensor->ne[0];
     const int model_H = (int)output_tensor->ne[1];
     const int model_C = (int)output_tensor->ne[2];
     const int model_N = (int)output_tensor->ne[3];
 
-    if (model_N < N || band_y0 < 0 || band_rows <= 0 || band_y0 + band_rows > out_H)
+    if (model_N < N || band_y0 < 0 || band_rows <= 0 || band_y0 + band_rows > out_H ||
+        model_y0 < 0 || model_plane_rows <= 0 || model_y0 + model_plane_rows > model_H)
     {
         return false;
     }
@@ -200,8 +202,9 @@ bool upscaler_store_model_output_band(struct upscaler_context *ctx,
                               for (int c = 0; c < model_C; c++)
                               {
                                   const float *in_row =
-                                      model_output + ((size_t)n * model_C + c) * model_H * model_W +
-                                      (size_t)y * model_W;
+                                      model_output +
+                                      ((size_t)n * model_C + c) * model_plane_rows * model_W +
+                                      (size_t)(y - model_y0) * model_W;
                                   for (int x = 0; x < out_W; x++)
                                   {
                                       out_row[(size_t)x * model_C + c] = in_row[x];
@@ -257,9 +260,9 @@ bool upscaler_store_model_output_band(struct upscaler_context *ctx,
                             for (int c = 0; c < C; c++)
                             {
                                 const int packed_channel = (c * scale + dy) * scale + dx;
-                                const size_t model_idx =
-                                    ((size_t)n * model_C + packed_channel) * model_H * model_W +
-                                    (size_t)y * model_W + x;
+                                const size_t model_idx = ((size_t)n * model_C + packed_channel) *
+                                                             model_plane_rows * model_W +
+                                                         (size_t)(y - model_y0) * model_W + x;
                                 output[output_pixel * ctx->output_channels + c] =
                                     model_output[model_idx] + input[input_base + c];
                             }
@@ -270,7 +273,6 @@ bool upscaler_store_model_output_band(struct upscaler_context *ctx,
         });
     return true;
 }
-
 
 void upscaler_convert_input_to_float32(const void *input, float *output, int N, int H, int W, int C,
                                        upscaler_dtype dtype)

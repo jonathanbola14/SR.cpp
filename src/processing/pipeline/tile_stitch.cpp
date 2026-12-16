@@ -375,7 +375,8 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
         {
             if (!upscaler_store_model_output_band(
                     state->ctx, out_tensor, ggml_tile_output, slot->input_buffer, geom->N, src_h,
-                    src_w, geom->C, dst_h, dst_w, float_band, band_y, cur_rows))
+                    src_w, geom->C, dst_h, dst_w, float_band, band_y, cur_rows, 0,
+                    (int)out_tensor->ne[1]))
             {
                 upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
                 free_bands();

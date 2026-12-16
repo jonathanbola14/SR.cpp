@@ -1,5 +1,6 @@
 // Public synchronous processing API: process / process_ex / process_with_options
 // (async entry points live in process_api_async.cpp; tiled execution in process_tiled.cpp)
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -43,6 +44,158 @@ int upscaler_process(struct upscaler_context *ctx, const float *input, int N, in
     return upscaler_process_ex(ctx, input, N, H, W, C, output, out_H, out_W,
                                UPSCALER_SCALE_MODE_BICUBIC);
 }
+
+namespace
+{
+
+    // Host staging budget for the banded IO path in upscaler_process_ex (same
+    // order as the tile-stitch bands): one transient band buffer replaces the
+    // retained full-frame scratch_input/scratch_output pair - at 4K/scale4
+    // the packed output scratch alone is ~1.6 GiB of host RAM.
+    constexpr size_t kProcessIoBandTargetBytes = 4 << 20;
+
+    bool process_io_banded_enabled()
+    {
+        const char *env = getenv("UPSCALER_BANDED_IO");
+        return !(env && strcmp(env, "0") == 0);
+    }
+
+    // Rows per IO band for staging planes of `planes` x `row_elems` floats:
+    // enough rows to reach the staging budget where possible, >= 1 row.
+    int io_band_rows(int64_t row_elems, int planes, int64_t max_rows)
+    {
+        const int64_t target_elems = (int64_t)(kProcessIoBandTargetBytes / sizeof(float));
+        int64_t rows = target_elems / std::max<int64_t>(1, row_elems * planes);
+        rows = std::max<int64_t>(1, std::min(rows, max_rows));
+        return (int)rows;
+    }
+
+    // Banded input upload: NHWC rows are transposed into plane-major staging
+    // (one band at a time) and tensor_set per (batch, channel) plane slice,
+    // so no full-frame NHWC->ggml transpose buffer is materialized. The
+    // staging buffer must hold C * io_band_rows(W, C, H) * W floats.
+    int banded_upload_input(struct ggml_tensor *input_tensor, const float *input, int N, int H,
+                            int W, int C, float *staging)
+    {
+        const int rows_per_band = io_band_rows(W, C, H);
+        for (int n = 0; n < N; n++)
+        {
+            for (int y0 = 0; y0 < H; y0 += rows_per_band)
+            {
+                const int rows = std::min(rows_per_band, H - y0);
+                const double t0 = upscaler_profile_now_ms();
+                for (int c = 0; c < C; c++)
+                {
+                    float *dst_plane = staging + (size_t)c * rows * W;
+                    for (int r = 0; r < rows; r++)
+                    {
+                        const float *src_row = input + (((size_t)n * H + (y0 + r)) * W) * C + c;
+                        float *dst_row = dst_plane + (size_t)r * W;
+                        for (int x = 0; x < W; x++)
+                        {
+                            dst_row[x] = src_row[(size_t)x * C];
+                        }
+                    }
+                    const size_t offset = (((size_t)n * C + c) * H + y0) * W * sizeof(float);
+                    ggml_backend_tensor_set(input_tensor, staging + (size_t)c * rows * W, offset,
+                                            (size_t)rows * W * sizeof(float));
+                }
+                upscaler_profile_accum(&g_profile_data.input_upload_ms, t0);
+                if (int rc = upscaler_check_cancelled())
+                {
+                    return rc;
+                }
+            }
+        }
+        return UPSCALER_SUCCESS;
+    }
+
+    // Banded output download + store: fetch plane row-ranges of the model
+    // output into staging and convert each band directly into the caller's
+    // output (one batch element at a time, so bands land at their final
+    // NHWC offsets). `direct` selects the layout exactly as
+    // upscaler_store_model_output_band does. Returns UPSCALER_SUCCESS, a
+    // cancel code, or UPSCALER_ERROR_GRAPH_COMPUTE_FAILED on layout mismatch.
+    int banded_download_and_store(struct upscaler_context *ctx, struct ggml_tensor *output_tensor,
+                                  const float *input, int N, int H, int W, int C, int out_H,
+                                  int out_W, float *output, float *staging, bool direct)
+    {
+        const int model_C = (int)output_tensor->ne[2];
+        const int out_C = ctx->output_channels;
+        const int scale = ctx->scale_factor;
+
+        if (direct)
+        {
+            const int rows_per_band = io_band_rows(out_W, model_C, out_H);
+            for (int n = 0; n < N; n++)
+            {
+                for (int y0 = 0; y0 < out_H; y0 += rows_per_band)
+                {
+                    const int rows = std::min(rows_per_band, out_H - y0);
+                    double t0 = upscaler_profile_now_ms();
+                    for (int c = 0; c < model_C; c++)
+                    {
+                        const size_t offset =
+                            (((size_t)n * model_C + c) * out_H + y0) * out_W * sizeof(float);
+                        ggml_backend_tensor_get(output_tensor, staging + (size_t)c * rows * out_W,
+                                                offset, (size_t)rows * out_W * sizeof(float));
+                    }
+                    upscaler_profile_accum(&g_profile_data.output_download_ms, t0);
+
+                    t0 = upscaler_profile_now_ms();
+                    const bool ok = upscaler_store_model_output_band(
+                        ctx, output_tensor, staging, input + (size_t)n * H * W * C, 1, H, W, C,
+                        out_H, out_W, output + (((size_t)n * out_H + y0) * out_W) * out_C, y0, rows,
+                        y0, rows);
+                    upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
+                    if (!ok)
+                    {
+                        return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+                    }
+                    if (int rc = upscaler_check_cancelled())
+                    {
+                        return rc;
+                    }
+                }
+            }
+            return UPSCALER_SUCCESS;
+        }
+
+        const int in_rows_per_band = io_band_rows(W, model_C, H);
+        for (int n = 0; n < N; n++)
+        {
+            for (int y0 = 0; y0 < H; y0 += in_rows_per_band)
+            {
+                const int rows = std::min(in_rows_per_band, H - y0);
+                double t0 = upscaler_profile_now_ms();
+                for (int pc = 0; pc < model_C; pc++)
+                {
+                    const size_t offset = (((size_t)n * model_C + pc) * H + y0) * W * sizeof(float);
+                    ggml_backend_tensor_get(output_tensor, staging + (size_t)pc * rows * W, offset,
+                                            (size_t)rows * W * sizeof(float));
+                }
+                upscaler_profile_accum(&g_profile_data.output_download_ms, t0);
+
+                t0 = upscaler_profile_now_ms();
+                const bool ok = upscaler_store_model_output_band(
+                    ctx, output_tensor, staging, input + (size_t)n * H * W * C, 1, H, W, C, out_H,
+                    out_W, output + (((size_t)n * out_H + (size_t)y0 * scale) * out_W) * out_C,
+                    y0 * scale, rows * scale, y0, rows);
+                upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
+                if (!ok)
+                {
+                    return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+                }
+                if (int rc = upscaler_check_cancelled())
+                {
+                    return rc;
+                }
+            }
+        }
+        return UPSCALER_SUCCESS;
+    }
+
+} // namespace
 
 int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N, int H, int W,
                         int C, float *output, int out_H, int out_W, upscaler_scale_mode mode)
@@ -210,92 +363,187 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
         ctx->graph_cached = true;
     }
 
-    size_t tensor_size = (size_t)N * H * W * C * sizeof(float);
-    // Shrink retained scratch with hysteresis: these buffers only ever grew,
-    // so one large image pinned its full-frame float buffers for the whole
-    // context lifetime. Shrink only when this call needs < 1/4 of what is
-    // retained, so alternating sizes within a 4x band do not thrash realloc.
-    // (Between sync calls only: async_pending is rejected above.)
-    if (ctx->scratch_input && tensor_size > 0 && tensor_size < ctx->scratch_input_bytes / 4)
+    // Covers a Ctrl+C received during a first-call graph build/weight
+    // upload: bail out before uploading input or computing.
+    if (int rc = upscaler_check_cancelled())
     {
-        float *shrunk = (float *)realloc(ctx->scratch_input, tensor_size);
-        if (shrunk)
+        return rc;
+    }
+
+    // Banded host IO eligibility: decided from the output tensor shape,
+    // mirroring upscaler_store_model_output_band's layout checks. When
+    // eligible, plane row-ranges move through one transient staging
+    // buffer (see banded_upload_input/banded_download_and_store) and the
+    // retained full-frame scratch buffers are not touched at all;
+    // otherwise the legacy scratch path below runs unchanged.
+    const int model_W = (int)output_tensor->ne[0];
+    const int model_H = (int)output_tensor->ne[1];
+    const int model_C = (int)output_tensor->ne[2];
+    const bool direct_layout = model_W == out_W && model_H == out_H &&
+                               model_C == ctx->output_channels && (int)output_tensor->ne[3] >= N;
+    const int scale_factor = ctx->scale_factor;
+    const bool packed_layout = scale_factor > 0 && model_W == W && model_H == H &&
+                               model_C == C * scale_factor * scale_factor &&
+                               out_W == W * scale_factor && out_H == H * scale_factor &&
+                               ctx->output_channels == C && (int)output_tensor->ne[3] >= N;
+    const bool use_banded_io =
+        process_io_banded_enabled() && output_tensor->type == GGML_TYPE_F32 &&
+        input_tensor->type == GGML_TYPE_F32 && (direct_layout || packed_layout);
+
+    float *io_staging = NULL;
+    float *ggml_output = NULL;
+    const size_t model_output_size = ggml_nbytes(output_tensor);
+
+    if (use_banded_io)
+    {
+        size_t staging_elems = (size_t)C * io_band_rows(W, C, H) * W;
+        if (direct_layout)
         {
-            ctx->scratch_input = shrunk;
+            staging_elems = std::max(staging_elems,
+                                     (size_t)model_C * io_band_rows(out_W, model_C, out_H) * out_W);
+        }
+        else
+        {
+            staging_elems =
+                std::max(staging_elems, (size_t)model_C * io_band_rows(W, model_C, H) * W);
+        }
+        io_staging = (float *)malloc(staging_elems * sizeof(float));
+        if (!io_staging)
+        {
+            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                               "Failed to allocate layout conversion buffers");
+            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+        }
+        if (int rc = banded_upload_input(input_tensor, input, N, H, W, C, io_staging))
+        {
+            free(io_staging);
+            return rc;
+        }
+    }
+    else
+    {
+        size_t tensor_size = (size_t)N * H * W * C * sizeof(float);
+        // Shrink retained scratch with hysteresis: these buffers only ever grew,
+        // so one large image pinned its full-frame float buffers for the whole
+        // context lifetime. Shrink only when this call needs < 1/4 of what is
+        // retained, so alternating sizes within a 4x band do not thrash realloc.
+        // (Between sync calls only: async_pending is rejected above.)
+        if (ctx->scratch_input && tensor_size > 0 && tensor_size < ctx->scratch_input_bytes / 4)
+        {
+            float *shrunk = (float *)realloc(ctx->scratch_input, tensor_size);
+            if (shrunk)
+            {
+                ctx->scratch_input = shrunk;
+                ctx->scratch_input_bytes = tensor_size;
+            }
+        }
+        if (tensor_size > ctx->scratch_input_bytes)
+        {
+            float *new_buf = (float *)realloc(ctx->scratch_input, tensor_size);
+            if (!new_buf)
+            {
+                upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                                   "Failed to allocate layout conversion buffers");
+                return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+            }
+            ctx->scratch_input = new_buf;
             ctx->scratch_input_bytes = tensor_size;
         }
-    }
-    if (tensor_size > ctx->scratch_input_bytes)
-    {
-        float *new_buf = (float *)realloc(ctx->scratch_input, tensor_size);
-        if (!new_buf)
-        {
-            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                               "Failed to allocate layout conversion buffers");
-            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-        }
-        ctx->scratch_input = new_buf;
-        ctx->scratch_input_bytes = tensor_size;
-    }
-    float *ggml_input = ctx->scratch_input;
+        float *ggml_input = ctx->scratch_input;
 
-    size_t model_output_size = ggml_nbytes(output_tensor);
-    if (ctx->scratch_output && model_output_size > 0 &&
-        model_output_size < ctx->scratch_output_bytes / 4)
-    {
-        float *shrunk = (float *)realloc(ctx->scratch_output, model_output_size);
-        if (shrunk)
+        if (ctx->scratch_output && model_output_size > 0 &&
+            model_output_size < ctx->scratch_output_bytes / 4)
         {
-            ctx->scratch_output = shrunk;
+            float *shrunk = (float *)realloc(ctx->scratch_output, model_output_size);
+            if (shrunk)
+            {
+                ctx->scratch_output = shrunk;
+                ctx->scratch_output_bytes = model_output_size;
+            }
+        }
+        if (model_output_size > ctx->scratch_output_bytes)
+        {
+            float *new_buf = (float *)realloc(ctx->scratch_output, model_output_size);
+            if (!new_buf)
+            {
+                upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                                   "Failed to allocate layout conversion buffers");
+                return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+            }
+            ctx->scratch_output = new_buf;
             ctx->scratch_output_bytes = model_output_size;
         }
-    }
-    if (model_output_size > ctx->scratch_output_bytes)
-    {
-        float *new_buf = (float *)realloc(ctx->scratch_output, model_output_size);
-        if (!new_buf)
-        {
-            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                               "Failed to allocate layout conversion buffers");
-            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-        }
-        ctx->scratch_output = new_buf;
-        ctx->scratch_output_bytes = model_output_size;
-    }
-    float *ggml_output = ctx->scratch_output;
+        ggml_output = ctx->scratch_output;
 
-    // Upload input
-    t0 = upscaler_profile_now_ms();
-    upscaler_nhwc_to_ggml(input, ggml_input, N, H, W, C);
-    ggml_backend_tensor_set(input_tensor, ggml_input, 0, tensor_size);
-    upscaler_profile_accum(&g_profile_data.input_upload_ms, t0);
+        // Upload input
+        t0 = upscaler_profile_now_ms();
+        upscaler_nhwc_to_ggml(input, ggml_input, N, H, W, C);
+        ggml_backend_tensor_set(input_tensor, ggml_input, 0, tensor_size);
+        upscaler_profile_accum(&g_profile_data.input_upload_ms, t0);
+    }
 
     // Run inference
     t0 = upscaler_profile_now_ms();
     if (ggml_backend_graph_compute(ctx->backend, gf) != GGML_STATUS_SUCCESS)
     {
+        free(io_staging);
         upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED, "Graph compute failed");
         return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
     }
     upscaler_profile_accum(&g_profile_data.compute_ms, t0);
 
+    // A single graph compute cannot be interrupted mid-flight, but a
+    // Ctrl+C received during it must still discard the result instead of
+    // reporting success.
+    if (int rc = upscaler_check_cancelled())
+    {
+        free(io_staging);
+        return rc;
+    }
+
     upscaler_dat_debug_dump(gf);
 
-    // Download output
-    t0 = upscaler_profile_now_ms();
-    ggml_backend_tensor_get(output_tensor, ggml_output, 0, model_output_size);
-    upscaler_profile_accum(&g_profile_data.output_download_ms, t0);
-
-    // Store model output
-    t0 = upscaler_profile_now_ms();
-    if (!upscaler_store_model_output(ctx, output_tensor, ggml_output, input, N, H, W, C, out_H,
-                                     out_W, output))
+    if (use_banded_io)
     {
-        upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED,
-                           "Model output shape is incompatible with the requested scale");
-        return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+        const int rc = banded_download_and_store(ctx, output_tensor, input, N, H, W, C, out_H,
+                                                 out_W, output, io_staging, direct_layout);
+        free(io_staging);
+        io_staging = NULL;
+        if (rc != UPSCALER_SUCCESS)
+        {
+            if (rc == UPSCALER_ERROR_GRAPH_COMPUTE_FAILED)
+            {
+                upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED,
+                                   "Model output shape is incompatible with the requested scale");
+            }
+            return rc;
+        }
     }
-    upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
+    else
+    {
+        // Download output
+        t0 = upscaler_profile_now_ms();
+        ggml_backend_tensor_get(output_tensor, ggml_output, 0, model_output_size);
+        upscaler_profile_accum(&g_profile_data.output_download_ms, t0);
+
+        // Store model output
+        t0 = upscaler_profile_now_ms();
+        if (!upscaler_store_model_output(ctx, output_tensor, ggml_output, input, N, H, W, C, out_H,
+                                         out_W, output))
+        {
+            upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED,
+                               "Model output shape is incompatible with the requested scale");
+            return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+        }
+        upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
+    }
+
+    // A Ctrl+C landing during download/store (after the post-compute
+    // check) still cancels instead of reporting success.
+    if (int rc = upscaler_check_cancelled())
+    {
+        return rc;
+    }
 
     if (own_profile)
     {
