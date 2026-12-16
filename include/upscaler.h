@@ -137,6 +137,12 @@ extern "C"
         upscaler_tiling_config *tiling; // NULL = no tiling
         upscaler_progress_callback progress_cb;
         void *progress_user_data;
+        // Explicit output size for the non-tiled path (both 0 = derive
+        // from the model scale factor). The caller's output buffer must
+        // hold N*out_H*out_W*output_channels elements of output_dtype.
+        // Non-scale sizes are rejected with tiling enabled.
+        int out_H;
+        int out_W;
     } upscaler_process_options;
 
     // Default processing options
@@ -147,6 +153,8 @@ extern "C"
         .tiling = NULL,
         .progress_cb = NULL,
         .progress_user_data = NULL,
+        .out_H = 0,
+        .out_W = 0,
     };
 
     // Initialize upscaler from a GGUF model file with optional backend selection
@@ -622,6 +630,8 @@ namespace upscaler
         upscaler_dtype output_dtype = UPSCALER_DTYPE_FLOAT32;
         std::optional<TilingConfig> tiling;
         std::function<int(float)> progress_callback;
+        int out_H = 0; // 0 = derive from model scale (see upscaler_process_options)
+        int out_W = 0;
 
         upscaler_process_options to_c_options() const
         {
@@ -629,6 +639,8 @@ namespace upscaler
             opts.scale_mode = scale_mode;
             opts.input_dtype = input_dtype;
             opts.output_dtype = output_dtype;
+            opts.out_H = out_H;
+            opts.out_W = out_W;
             if (tiling.has_value())
             {
                 static upscaler_tiling_config tiling_config; // Will be set per-call

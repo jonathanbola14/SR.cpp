@@ -112,6 +112,8 @@ class ProcessOptions(_ctypes.Structure):
         ("tiling", ctypes.POINTER(TilingConfig)),
         ("progress_cb", PROGRESS_CALLBACK),
         ("progress_user_data", ctypes.c_void_p),
+        ("out_H", ctypes.c_int),
+        ("out_W", ctypes.c_int),
     ]
 
     def to_dict(self) -> Dict[str, Any]:
@@ -122,4 +124,6 @@ class ProcessOptions(_ctypes.Structure):
             "tiling": self.tiling.contents.to_dict() if self.tiling else None,
             "progress_cb": self.progress_cb,
             "progress_user_data": self.progress_user_data,
+            "out_H": self.out_H,
+            "out_W": self.out_W,
         }

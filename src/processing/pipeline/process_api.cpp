@@ -606,9 +606,30 @@ int upscaler_process_with_options(struct upscaler_context *ctx, const void *inpu
     }
 
     int scale = ctx->scale_factor;
-    int out_H = H * scale;
-    int out_W = W * scale;
+    // Explicit output size (options out_H/out_W; both 0 = derive from the
+    // model scale). Callers allocate their output buffer from these same
+    // values, so honoring them here (instead of always writing
+    // scale-sized output) is what keeps explicit-size calls from
+    // overflowing smaller buffers or leaving garbage tails in larger
+    // ones.
+    if ((options->out_H == 0) != (options->out_W == 0) || options->out_H < 0 || options->out_W < 0)
+    {
+        upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
+                           "Explicit output size requires both out_H and out_W > 0");
+        return UPSCALER_ERROR_INVALID_ARGUMENT;
+    }
+    int out_H = options->out_H > 0 ? options->out_H : H * scale;
+    int out_W = options->out_W > 0 ? options->out_W : W * scale;
     int out_C = ctx->output_channels;
+
+    // The tiled pipeline always produces model-scale output; explicit
+    // non-scale sizes are only meaningful on the process_ex path.
+    if (options->tiling && (out_H != H * scale || out_W != W * scale))
+    {
+        upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
+                           "Explicit output size is not supported with tiling");
+        return UPSCALER_ERROR_INVALID_ARGUMENT;
+    }
 
     // If tiling is enabled, use tiled processing
     if (options->tiling)

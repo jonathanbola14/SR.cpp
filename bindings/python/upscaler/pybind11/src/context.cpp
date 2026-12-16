@@ -272,6 +272,12 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
     c_options.scale_mode = static_cast<upscaler_scale_mode>(scale_mode);
     c_options.input_dtype = static_cast<upscaler_dtype>(input_dtype);
     c_options.output_dtype = static_cast<upscaler_dtype>(output_dtype);
+    if (out_shape.size() == 2)
+    {
+        // Propagate the explicit size the output array was allocated with.
+        c_options.out_H = out_H;
+        c_options.out_W = out_W;
+    }
 
     upscaler_tiling_config c_tiling;
     bool has_tiling = false;

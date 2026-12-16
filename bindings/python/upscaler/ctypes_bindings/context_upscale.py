@@ -268,6 +268,10 @@ class UpscaleMixin:
         if progress_cb is not None:
             options.progress_cb = progress_cb
         options.progress_user_data = None
+        if out_shape is not None:
+            # Propagate the explicit size the output buffer was allocated
+            # with; 0/0 (the ctypes zero-init default) means model scale.
+            options.out_H, options.out_W = out_shape
 
         # Get pointers
         input_ptr = input_arr.ctypes.data_as(_ctypes.c_void_p)
