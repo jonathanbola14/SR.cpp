@@ -85,11 +85,8 @@ struct upscaler_context *upscaler_init_from_file(const char *model_path,
         return NULL;
     }
 
-    // Upload model weights to GPU (persistent weights - single upload at model load)
-    if (!upscaler_upload_model_weights_to_gpu(ctx))
-    {
-        upscaler_log(2, "Warning: Failed to upload model weights to GPU\n");
-    }
+    // Weights reach the device lazily through the shared weight arena on
+    // first graph build (weight_loading.cpp); no upload step at load time.
 
     // Try to build model graph from weights (verify model type is supported)
     if (!upscaler_build_model_graph(ctx))
@@ -170,11 +167,8 @@ struct upscaler_context *upscaler_init_from_buffer(const void *data, size_t size
         return NULL;
     }
 
-    // Upload model weights to GPU (persistent weights - single upload at model load)
-    if (!upscaler_upload_model_weights_to_gpu(ctx))
-    {
-        upscaler_log(2, "Warning: Failed to upload model weights to GPU\n");
-    }
+    // Weights reach the device lazily through the shared weight arena on
+    // first graph build (weight_loading.cpp); no upload step at load time.
 
     if (!upscaler_build_model_graph(ctx))
     {

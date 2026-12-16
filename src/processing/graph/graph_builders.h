@@ -16,6 +16,12 @@ struct WeightInfo {
     // kernel walks broadcasts sequentially. Only valid together with
     // apply_conv2d_direct_packed; CPU backend only.
     bool pack_direct_conv = false;
+    // Index into the context's shared-weight registry (weight_loading.cpp)
+    // when upscaler_alloc_weight_buffer() bound this tensor into the shared
+    // arena; -1 when unbound (per-graph buffer fallback, view tensors, or
+    // shapes the allocator skips). Set by the allocator, read by the loader
+    // to skip re-uploading payloads that are already resident.
+    int shared_entry = -1;
 };
 
 extern std::vector<WeightInfo> g_weight_infos;

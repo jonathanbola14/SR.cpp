@@ -119,11 +119,12 @@ int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_
     }
     upscaler_profile_accum(&g_profile_data.galloc_ms, t0);
 
-    // Device bytes this graph retains in the cache: allocator arena (weights
-    // and constants live in the weight buffer, activations in the arena).
+    // Device bytes this graph retains in the cache: allocator arena plus
+    // the per-graph weight buffer when weight sharing is disabled. In
+    // shared mode weights live in the context arena (accounted once
+    // there), so this is the arena only.
     tg->cache_bytes = ggml_gallocr_get_buffer_size(tg->allocr, 0) +
                       (tg->weight_buffer ? ggml_backend_buffer_get_size(tg->weight_buffer) : 0);
-
 
     // Load model weights
     t0 = upscaler_profile_now_ms();

@@ -97,6 +97,8 @@ Test quirks:
   `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile non-finite scan + fresh-graph retry when stitching),
   `UPSCALER_FEATHER=0` (disable overlap feathering; legacy hard midpoint crop),
   `UPSCALER_TILE_GRAPH_CACHE_BYTES=N` (soft cap on retained tile-graph cache device bytes — gallocr arena + weight buffer per graph; `0` disables, default 512 MiB; never evicts the 3 most recently used graphs, so one call's working set always fits),
+  `UPSCALER_SHARED_WEIGHTS=0` (disable the shared weight arena: per-graph weight buffers with a full upload per graph build, the pre-arena behavior),
+  `UPSCALER_BANDED_IO=0` (disable banded host IO in `upscaler_process_ex`: full-frame scratch transpose/download instead of plane row-band staging),
   `UPSCALER_TILING_PERF_PROBE=1` (opt-in: time candidate tiles in `suggest_tiling` and pick by throughput),
   `UPSCALER_NUM_THREADS=N` (CPU thread count).
 - **CPU thread count**: effective = `upscaler_set_num_threads()` > `UPSCALER_NUM_THREADS` env >

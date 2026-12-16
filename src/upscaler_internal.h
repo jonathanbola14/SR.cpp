@@ -48,6 +48,10 @@ struct upscaler_context
     upscaler_scale_mode cached_mode;
     bool graph_cached;
     ggml_backend_buffer_t graph_weight_buffer; // persistent weights for the cached graph
+    // Shared weight arena registry (owned by weight_loading.cpp): one
+    // deduplicated, uploaded-once copy of every weight payload, bound into
+    // every graph built on this context. Freed in upscaler_free().
+    void *shared_weight_registry;
 
     // Cache of pre-built tile graphs (owned by tile_graph.cpp, freed in upscaler_free)
     void *tile_graph_cache;
@@ -129,8 +133,9 @@ bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgra
 void upscaler_clear_pending_weight_infos(void);
 
 
-// Upload model weights to GPU backend (persistent weights - called once at model load)
-bool upscaler_upload_model_weights_to_gpu(struct upscaler_context *uctx);
+// Free the shared weight arena (segments + registry) held on the context.
+// Synchronizes the backend first; called from upscaler_free().
+void upscaler_free_shared_weights(struct upscaler_context *uctx);
 
 // Tile graph functions (for async pipeline with batch support) live in
 // src/processing/pipeline/{tile_graph,async_pipeline}.cpp and are declared in

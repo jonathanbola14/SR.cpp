@@ -91,6 +91,18 @@ int upscaler_process_async(struct upscaler_context *ctx, const float *input, int
         return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
     }
 
+    // Bind weights into the shared arena (or a fresh persistent buffer when
+    // sharing is disabled) before gallocr sees the graph, mirroring the
+    // sync path; repeat async calls then skip the upload entirely. The
+    // previous graph's buffer was freed at entry above.
+    if (!upscaler_alloc_weight_buffer(ctx, &ctx->graph_weight_buffer))
+    {
+        upscaler_clear_pending_weight_infos();
+        upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                           "Failed to allocate weight buffer for async graph");
+        return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+    }
+
     if (!ctx->allocr)
     {
         ctx->allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));

@@ -5,6 +5,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -614,6 +615,208 @@ void test_store_model_output_band_equivalence()
     printf("test_store_model_output_band_equivalence: PASSED\n");
 }
 
+// Shared weight arena: distinct payloads upload once into context-owned
+// segments; later graphs bind the same slots and skip the copy (even if
+// the GGUF source changed underneath), the packed transform is a
+// distinct payload, and UPSCALER_SHARED_WEIGHTS=0 keeps per-graph copies.
+// NOTE: side-effecting calls must stay OUT of assert() in this test -
+// the suite is often built Release/NDEBUG, where assert vanishes whole
+// and an assert(call) would silently skip the call. ARENA_REQUIRE is the
+// NDEBUG-proof form used for this test's invariants.
+#define ARENA_REQUIRE(cond)                                                                        \
+    do                                                                                             \
+    {                                                                                              \
+        if (!(cond))                                                                               \
+        {                                                                                          \
+            fprintf(stderr, "test_shared_weight_arena FAILED at line %d: %s\n", __LINE__, #cond);  \
+            abort();                                                                               \
+        }                                                                                          \
+    } while (0)
+static void test_shared_weight_arena()
+{
+    ggml_backend_t backend = ggml_backend_cpu_init();
+    assert(backend);
+
+    struct ggml_init_params mparams = {ggml_tensor_overhead() * 64 + ggml_graph_overhead(), nullptr,
+                                       false};
+    struct ggml_context *model_ctx = ggml_init(mparams);
+    assert(model_ctx);
+    struct ggml_tensor *src_w = ggml_new_tensor_4d(model_ctx, GGML_TYPE_F32, 3, 3, 2, 4);
+    ggml_set_name(src_w, "conv.weight");
+    struct ggml_tensor *src_b = ggml_new_tensor_4d(model_ctx, GGML_TYPE_F32, 4, 1, 1, 1);
+    ggml_set_name(src_b, "conv.bias");
+    float *src_w_data = (float *)src_w->data;
+    float *src_b_data = (float *)src_b->data;
+    for (int i = 0; i < 72; i++)
+    {
+        src_w_data[i] = 0.25f * (float)i - 3.0f;
+    }
+    for (int i = 0; i < 4; i++)
+    {
+        src_b_data[i] = (float)(i + 1);
+    }
+    const float src_w_first = src_w_data[0];
+
+    auto *uctx = new upscaler_context{};
+    uctx->backend = backend;
+    uctx->model_ctx = model_ctx;
+
+    auto make_compute_ctx = []()
+    {
+        struct ggml_init_params params = {ggml_tensor_overhead() * 64 + ggml_graph_overhead(),
+                                          nullptr, true};
+        struct ggml_context *c = ggml_init(params);
+        assert(c);
+        return c;
+    };
+    const float const_vals[5] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
+    auto register_infos = [&](struct ggml_tensor *dst_w, struct ggml_tensor *dst_b,
+                              struct ggml_tensor *dst_c, bool pack)
+    {
+        get_weight_infos().clear();
+        WeightInfo wi{};
+        wi.dst_tensor = dst_w;
+        wi.src_tensor = src_w;
+        wi.pack_direct_conv = pack;
+        get_weight_infos().push_back(std::move(wi));
+        WeightInfo bi{};
+        bi.dst_tensor = dst_b;
+        bi.src_tensor = src_b;
+        get_weight_infos().push_back(std::move(bi));
+        WeightInfo ci{};
+        ci.dst_tensor = dst_c;
+        ci.constant_data.assign((const uint8_t *)const_vals,
+                                (const uint8_t *)const_vals + sizeof(const_vals));
+        get_weight_infos().push_back(std::move(ci));
+    };
+
+    // Graph 1: first bind allocates segments and uploads every payload.
+    struct ggml_context *c1 = make_compute_ctx();
+    struct ggml_tensor *dst_w1 = ggml_new_tensor_4d(c1, GGML_TYPE_F32, 3, 3, 2, 4);
+    ggml_set_name(dst_w1, "conv.weight");
+    struct ggml_tensor *dst_b1 = ggml_new_tensor_4d(c1, GGML_TYPE_F32, 4, 1, 1, 1);
+    ggml_set_name(dst_b1, "conv.bias");
+    struct ggml_tensor *dst_c1 = ggml_new_tensor_2d(c1, GGML_TYPE_F32, 5, 1);
+    ggml_set_name(dst_c1, "const");
+    register_infos(dst_w1, dst_b1, dst_c1, false);
+    ggml_backend_buffer_t buf = (ggml_backend_buffer_t)(uintptr_t)1;
+    {
+        const bool alloc_ok = upscaler_alloc_weight_buffer(uctx, &buf);
+        ARENA_REQUIRE(alloc_ok);
+    }
+    ARENA_REQUIRE(buf == NULL); // shared mode: graph owns no weight buffer
+    ARENA_REQUIRE(dst_w1->buffer && dst_w1->data && dst_c1->data);
+    {
+        const bool load_ok = upscaler_load_model_weights(uctx, nullptr);
+        ARENA_REQUIRE(load_ok);
+    }
+    ARENA_REQUIRE(memcmp(dst_w1->data, src_w_data, 72 * sizeof(float)) == 0);
+    ARENA_REQUIRE(memcmp(dst_b1->data, src_b_data, 4 * sizeof(float)) == 0);
+    ARENA_REQUIRE(memcmp(dst_c1->data, const_vals, sizeof(const_vals)) == 0);
+    const float *dst_w1_data = (const float *)dst_w1->data;
+    const void *dst_w1_buf = dst_w1->buffer;
+    const void *dst_c1_data = dst_c1->data;
+
+    // Mutating the GGUF source must not leak into later graphs: binding
+    // the same payloads reuses the slots and skips the upload.
+    src_w_data[0] = 999.0f;
+    struct ggml_context *c2 = make_compute_ctx();
+    struct ggml_tensor *dst_w2 = ggml_new_tensor_4d(c2, GGML_TYPE_F32, 3, 3, 2, 4);
+    ggml_set_name(dst_w2, "conv.weight");
+    struct ggml_tensor *dst_b2 = ggml_new_tensor_4d(c2, GGML_TYPE_F32, 4, 1, 1, 1);
+    ggml_set_name(dst_b2, "conv.bias");
+    struct ggml_tensor *dst_c2 = ggml_new_tensor_2d(c2, GGML_TYPE_F32, 5, 1);
+    ggml_set_name(dst_c2, "const");
+    register_infos(dst_w2, dst_b2, dst_c2, false);
+    {
+        const bool alloc_ok = upscaler_alloc_weight_buffer(uctx, &buf);
+        ARENA_REQUIRE(alloc_ok);
+    }
+    ARENA_REQUIRE(buf == NULL);
+    ARENA_REQUIRE(dst_w2->buffer == dst_w1_buf);
+    ARENA_REQUIRE(dst_w2->data == dst_w1->data);
+    ARENA_REQUIRE(dst_c2->data == dst_c1_data);
+    {
+        const bool load_ok = upscaler_load_model_weights(uctx, nullptr);
+        ARENA_REQUIRE(load_ok);
+    }
+    ARENA_REQUIRE(((const float *)dst_w2->data)[0] == src_w_first); // not 999: no recopy
+    ggml_free(c2);
+
+    // The packed transform of the same source is a distinct payload with
+    // [IC][KH][KW][OC] byte order.
+    struct ggml_context *c3 = make_compute_ctx();
+    struct ggml_tensor *dst_p = ggml_new_tensor_4d(c3, GGML_TYPE_F32, 3, 3, 2, 4);
+    ggml_set_name(dst_p, "conv.weight");
+    struct ggml_tensor *dst_b3 = ggml_new_tensor_4d(c3, GGML_TYPE_F32, 4, 1, 1, 1);
+    ggml_set_name(dst_b3, "conv.bias");
+    struct ggml_tensor *dst_c3 = ggml_new_tensor_2d(c3, GGML_TYPE_F32, 5, 1);
+    ggml_set_name(dst_c3, "const");
+    register_infos(dst_p, dst_b3, dst_c3, true);
+    {
+        const bool alloc_ok = upscaler_alloc_weight_buffer(uctx, &buf);
+        ARENA_REQUIRE(alloc_ok);
+    }
+    ARENA_REQUIRE(dst_p->data != dst_w1->data);
+    {
+        const bool load_ok = upscaler_load_model_weights(uctx, nullptr);
+        ARENA_REQUIRE(load_ok);
+    }
+    {
+        const float *packed = (const float *)dst_p->data;
+        const float *host = src_w_data; // [0] is the mutated 999 now; others original
+        for (int64_t ic = 0; ic < 2; ic++)
+        {
+            for (int64_t kh = 0; kh < 3; kh++)
+            {
+                for (int64_t kw = 0; kw < 3; kw++)
+                {
+                    for (int64_t oc = 0; oc < 4; oc++)
+                    {
+                        const float expect = host[kw + 3 * (kh + 3 * (ic + 2 * oc))];
+                        const float got = packed[((ic * 3 + kh) * 3 + kw) * 4 + oc];
+                        ARENA_REQUIRE(got == expect);
+                    }
+                }
+            }
+        }
+    }
+    ggml_free(c3);
+
+    // Fallback: per-graph buffer, payloads copied again (999 visible).
+    setenv("UPSCALER_SHARED_WEIGHTS", "0", 1);
+    struct ggml_context *c4 = make_compute_ctx();
+    struct ggml_tensor *dst_w4 = ggml_new_tensor_4d(c4, GGML_TYPE_F32, 3, 3, 2, 4);
+    ggml_set_name(dst_w4, "conv.weight");
+    struct ggml_tensor *dst_b4 = ggml_new_tensor_4d(c4, GGML_TYPE_F32, 4, 1, 1, 1);
+    ggml_set_name(dst_b4, "conv.bias");
+    struct ggml_tensor *dst_c4 = ggml_new_tensor_2d(c4, GGML_TYPE_F32, 5, 1);
+    ggml_set_name(dst_c4, "const");
+    register_infos(dst_w4, dst_b4, dst_c4, false);
+    {
+        const bool alloc_ok = upscaler_alloc_weight_buffer(uctx, &buf);
+        ARENA_REQUIRE(alloc_ok);
+    }
+    ARENA_REQUIRE(buf != NULL);
+    {
+        const bool load_ok = upscaler_load_model_weights(uctx, nullptr);
+        ARENA_REQUIRE(load_ok);
+    }
+    ARENA_REQUIRE(((const float *)dst_w4->data)[0] == 999.0f);
+    ggml_backend_buffer_free(buf);
+    buf = NULL;
+    setenv("UPSCALER_SHARED_WEIGHTS", "1", 1);
+    ggml_free(c4);
+
+    ggml_free(c1);
+    upscaler_free_shared_weights(uctx);
+    delete uctx;
+    ggml_free(model_ctx);
+    ggml_backend_free(backend);
+    printf("test_shared_weight_arena: PASSED\n");
+}
+#undef ARENA_REQUIRE
+
 int main()
 {
     test_null_context();
@@ -623,6 +826,7 @@ int main()
     test_direct_conv_packed_equivalence();
     test_depthwise_conv_equivalence();
     test_store_model_output_band_equivalence();
+    test_shared_weight_arena();
     printf("All tests passed!\n");
     return 0;
 }
