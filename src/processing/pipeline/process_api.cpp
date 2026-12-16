@@ -74,22 +74,36 @@ namespace
     // (one band at a time) and tensor_set per (batch, channel) plane slice,
     // so no full-frame NHWC->ggml transpose buffer is materialized. The
     // staging buffer must hold C * io_band_rows(W, C, H) * W floats.
-    int banded_upload_input(struct ggml_tensor *input_tensor, const float *input, int N, int H,
-                            int W, int C, float *staging)
+    // Non-FLOAT32 sources have each band converted to float NHWC in `tmp`
+    // (same elements count) before the transpose, so no full-frame float
+    // copy of the typed input is materialized either.
+    int banded_upload_input(struct ggml_tensor *input_tensor, const void *input,
+                            upscaler_dtype input_dtype, int N, int H, int W, int C, float *staging,
+                            float *tmp)
     {
         const int rows_per_band = io_band_rows(W, C, H);
+        const size_t elem_bytes = input_dtype == UPSCALER_DTYPE_FLOAT16 ? 2 : 1;
         for (int n = 0; n < N; n++)
         {
             for (int y0 = 0; y0 < H; y0 += rows_per_band)
             {
                 const int rows = std::min(rows_per_band, H - y0);
                 const double t0 = upscaler_profile_now_ms();
+                const float *band_base = (const float *)input + (((size_t)n * H + y0) * W) * C;
+                if (input_dtype != UPSCALER_DTYPE_FLOAT32)
+                {
+                    const void *src_block =
+                        (const void *)((const uint8_t *)input +
+                                       (((size_t)n * H + y0) * W) * C * elem_bytes);
+                    upscaler_convert_input_to_float32(src_block, tmp, 1, rows, W, C, input_dtype);
+                    band_base = tmp;
+                }
                 for (int c = 0; c < C; c++)
                 {
                     float *dst_plane = staging + (size_t)c * rows * W;
                     for (int r = 0; r < rows; r++)
                     {
-                        const float *src_row = input + (((size_t)n * H + (y0 + r)) * W) * C + c;
+                        const float *src_row = band_base + ((size_t)r * W) * C + c;
                         float *dst_row = dst_plane + (size_t)r * W;
                         for (int x = 0; x < W; x++)
                         {
@@ -112,13 +126,21 @@ namespace
     // NHWC offsets). `direct` selects the layout exactly as
     // upscaler_store_model_output_band does. Returns UPSCALER_SUCCESS or
     // UPSCALER_ERROR_GRAPH_COMPUTE_FAILED on layout mismatch.
+    // Typed outputs are converted per band from `band_float`; typed inputs
+    // (packed residual only) are converted per band into `tmp`.
     int banded_download_and_store(struct upscaler_context *ctx, struct ggml_tensor *output_tensor,
-                                  const float *input, int N, int H, int W, int C, int out_H,
-                                  int out_W, float *output, float *staging, bool direct)
+                                  const void *input, upscaler_dtype input_dtype, int N, int H,
+                                  int W, int C, int out_H, int out_W, void *output,
+                                  upscaler_dtype output_dtype, float *staging, float *band_float,
+                                  float *tmp, bool direct)
     {
         const int model_C = (int)output_tensor->ne[2];
         const int out_C = ctx->output_channels;
         const int scale = ctx->scale_factor;
+        const size_t in_elem_bytes = input_dtype == UPSCALER_DTYPE_FLOAT16 ? 2 : 1;
+        const size_t out_elem_bytes = output_dtype == UPSCALER_DTYPE_FLOAT16   ? 2
+                                      : output_dtype == UPSCALER_DTYPE_FLOAT32 ? 4
+                                                                               : 1;
 
         if (direct)
         {
@@ -139,14 +161,21 @@ namespace
                     upscaler_profile_accum(&g_profile_data.output_download_ms, t0);
 
                     t0 = upscaler_profile_now_ms();
+                    uint8_t *band_out = (uint8_t *)output +
+                                        (((size_t)n * out_H + y0) * out_W) * out_C * out_elem_bytes;
                     const bool ok = upscaler_store_model_output_band(
-                        ctx, output_tensor, staging, input + (size_t)n * H * W * C, 1, H, W, C,
-                        out_H, out_W, output + (((size_t)n * out_H + y0) * out_W) * out_C, y0, rows,
-                        y0, rows);
+                        ctx, output_tensor, staging, (const float *)input, 1, H, W, C, out_H, out_W,
+                        output_dtype == UPSCALER_DTYPE_FLOAT32 ? (float *)band_out : band_float, y0,
+                        rows, y0, rows);
                     upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
                     if (!ok)
                     {
                         return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+                    }
+                    if (output_dtype != UPSCALER_DTYPE_FLOAT32)
+                    {
+                        upscaler_convert_output_from_float32(band_float, band_out, 1, rows, out_W,
+                                                             out_C, output_dtype);
                     }
                 }
             }
@@ -168,15 +197,38 @@ namespace
                 }
                 upscaler_profile_accum(&g_profile_data.output_download_ms, t0);
 
+                // Residual source for this band: the full-frame float input
+                // for F32 sources; for typed sources this band's rows
+                // converted into tmp, with the pointer rebased by -y0 rows
+                // (the band fn indexes full-frame coordinates, so band row
+                // y lands at tmp row y-y0).
+                const float *residual = (const float *)input + (size_t)n * H * W * C;
+                if (input_dtype != UPSCALER_DTYPE_FLOAT32)
+                {
+                    const void *src_block =
+                        (const void *)((const uint8_t *)input +
+                                       (((size_t)n * H + y0) * W) * C * in_elem_bytes);
+                    upscaler_convert_input_to_float32(src_block, tmp, 1, rows, W, C, input_dtype);
+                    residual = tmp - (size_t)y0 * W * C;
+                }
+
                 t0 = upscaler_profile_now_ms();
+                uint8_t *band_out =
+                    (uint8_t *)output +
+                    (((size_t)n * out_H + (size_t)y0 * scale) * out_W) * out_C * out_elem_bytes;
                 const bool ok = upscaler_store_model_output_band(
-                    ctx, output_tensor, staging, input + (size_t)n * H * W * C, 1, H, W, C, out_H,
-                    out_W, output + (((size_t)n * out_H + (size_t)y0 * scale) * out_W) * out_C,
+                    ctx, output_tensor, staging, residual, 1, H, W, C, out_H, out_W,
+                    output_dtype == UPSCALER_DTYPE_FLOAT32 ? (float *)band_out : band_float,
                     y0 * scale, rows * scale, y0, rows);
                 upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
                 if (!ok)
                 {
                     return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
+                }
+                if (output_dtype != UPSCALER_DTYPE_FLOAT32)
+                {
+                    upscaler_convert_output_from_float32(band_float, band_out, 1, rows * scale,
+                                                         out_W, out_C, output_dtype);
                 }
             }
         }
@@ -185,8 +237,17 @@ namespace
 
 } // namespace
 
-int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N, int H, int W,
-                        int C, float *output, int out_H, int out_W, upscaler_scale_mode mode)
+// Typed core behind upscaler_process_ex (FLOAT32/FLOAT32) and the
+// non-tiled upscaler_process_with_options path (arbitrary dtypes): on
+// eligible layouts the banded helpers convert per band, so no full-frame
+// float copies are materialized; other layouts fall back to full-frame
+// conversion buffers. progress_cb (if any) fires once at 0.5 after
+// compute, before the caller's output is touched.
+static int process_ex_impl(struct upscaler_context *ctx, const void *input,
+                           upscaler_dtype input_dtype, int N, int H, int W, int C, void *output,
+                           upscaler_dtype output_dtype, int out_H, int out_W,
+                           upscaler_scale_mode mode, upscaler_progress_callback progress_cb,
+                           void *progress_user_data)
 {
     upscaler_clear_error();
 
@@ -218,6 +279,7 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
                            ctx->input_channels);
         return UPSCALER_ERROR_CHANNEL_MISMATCH;
     }
+
 
     bool own_profile = !upscaler_profile_enabled;
     if (own_profile)
@@ -351,6 +413,7 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
         ctx->graph_cached = true;
     }
 
+
     // Banded host IO eligibility: decided from the output tensor shape,
     // mirroring upscaler_store_model_output_band's layout checks. When
     // eligible, plane row-ranges move through one transient staging
@@ -372,8 +435,27 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
         input_tensor->type == GGML_TYPE_F32 && (direct_layout || packed_layout);
 
     float *io_staging = NULL;
+    float *io_band_float = NULL;
+    float *io_tmp = NULL;
+    float *legacy_float_in = NULL;
+    float *legacy_temp_out = NULL;
+    const float *legacy_in = (const float *)input;
+    float *legacy_out = (float *)output;
     float *ggml_output = NULL;
     const size_t model_output_size = ggml_nbytes(output_tensor);
+    auto free_io_buffers = [&]()
+    {
+        free(io_staging);
+        io_staging = NULL;
+        free(io_band_float);
+        io_band_float = NULL;
+        free(io_tmp);
+        io_tmp = NULL;
+        free(legacy_float_in);
+        legacy_float_in = NULL;
+        free(legacy_temp_out);
+        legacy_temp_out = NULL;
+    };
 
     if (use_banded_io)
     {
@@ -389,21 +471,60 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
                 std::max(staging_elems, (size_t)model_C * io_band_rows(W, model_C, H) * W);
         }
         io_staging = (float *)malloc(staging_elems * sizeof(float));
-        if (!io_staging)
+        if (output_dtype != UPSCALER_DTYPE_FLOAT32)
         {
+            io_band_float = (float *)malloc(staging_elems * sizeof(float));
+        }
+        if (input_dtype != UPSCALER_DTYPE_FLOAT32)
+        {
+            io_tmp = (float *)malloc(staging_elems * sizeof(float));
+        }
+        if (!io_staging || (output_dtype != UPSCALER_DTYPE_FLOAT32 && !io_band_float) ||
+            (input_dtype != UPSCALER_DTYPE_FLOAT32 && !io_tmp))
+        {
+            free_io_buffers();
             upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
                                "Failed to allocate layout conversion buffers");
             return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
         }
-        if (int rc = banded_upload_input(input_tensor, input, N, H, W, C, io_staging))
+        if (int rc = banded_upload_input(input_tensor, input, input_dtype, N, H, W, C, io_staging,
+                                         io_tmp))
         {
-            free(io_staging);
+            free_io_buffers();
             return rc;
         }
     }
     else
     {
         size_t tensor_size = (size_t)N * H * W * C * sizeof(float);
+        // Typed legacy fallback: full-frame float conversion buffers (the
+        // banded path above never allocates these). Freed via
+        // free_io_buffers() on every exit below.
+        if (input_dtype != UPSCALER_DTYPE_FLOAT32)
+        {
+            legacy_float_in = (float *)malloc(tensor_size);
+            if (!legacy_float_in)
+            {
+                upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                                   "Failed to allocate converted input buffer");
+                return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+            }
+            upscaler_convert_input_to_float32(input, legacy_float_in, N, H, W, C, input_dtype);
+            legacy_in = legacy_float_in;
+        }
+        if (output_dtype != UPSCALER_DTYPE_FLOAT32)
+        {
+            legacy_temp_out =
+                (float *)malloc((size_t)N * out_H * out_W * ctx->output_channels * sizeof(float));
+            if (!legacy_temp_out)
+            {
+                free_io_buffers();
+                upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                                   "Failed to allocate output buffer");
+                return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
+            }
+            legacy_out = legacy_temp_out;
+        }
         // Shrink retained scratch with hysteresis: these buffers only ever grew,
         // so one large image pinned its full-frame float buffers for the whole
         // context lifetime. Shrink only when this call needs < 1/4 of what is
@@ -458,7 +579,7 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
 
         // Upload input
         t0 = upscaler_profile_now_ms();
-        upscaler_nhwc_to_ggml(input, ggml_input, N, H, W, C);
+        upscaler_nhwc_to_ggml(legacy_in, ggml_input, N, H, W, C);
         ggml_backend_tensor_set(input_tensor, ggml_input, 0, tensor_size);
         upscaler_profile_accum(&g_profile_data.input_upload_ms, t0);
     }
@@ -467,20 +588,31 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
     t0 = upscaler_profile_now_ms();
     if (ggml_backend_graph_compute(ctx->backend, gf) != GGML_STATUS_SUCCESS)
     {
-        free(io_staging);
+        free_io_buffers();
         upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED, "Graph compute failed");
         return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
     }
     upscaler_profile_accum(&g_profile_data.compute_ms, t0);
 
+
+    // Mid-point progress: firing before download/store keeps the old
+    // contract that a cancel here leaves the caller's output untouched.
+    if (progress_cb && !progress_cb(0.5f, progress_user_data))
+    {
+        free_io_buffers();
+        upscaler_set_error(UPSCALER_ERROR_PROGRESS_CANCELLED,
+                           "Operation cancelled by progress callback");
+        return UPSCALER_ERROR_PROGRESS_CANCELLED;
+    }
+
     upscaler_dat_debug_dump(gf);
 
     if (use_banded_io)
     {
-        const int rc = banded_download_and_store(ctx, output_tensor, input, N, H, W, C, out_H,
-                                                 out_W, output, io_staging, direct_layout);
-        free(io_staging);
-        io_staging = NULL;
+        const int rc = banded_download_and_store(ctx, output_tensor, input, input_dtype, N, H, W, C,
+                                                 out_H, out_W, output, output_dtype, io_staging,
+                                                 io_band_float, io_tmp, direct_layout);
+        free_io_buffers();
         if (rc != UPSCALER_SUCCESS)
         {
             if (rc == UPSCALER_ERROR_GRAPH_COMPUTE_FAILED)
@@ -500,15 +632,24 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
 
         // Store model output
         t0 = upscaler_profile_now_ms();
-        if (!upscaler_store_model_output(ctx, output_tensor, ggml_output, input, N, H, W, C, out_H,
-                                         out_W, output))
+        if (!upscaler_store_model_output(ctx, output_tensor, ggml_output, legacy_in, N, H, W, C,
+                                         out_H, out_W, legacy_out))
         {
+            free_io_buffers();
             upscaler_set_error(UPSCALER_ERROR_GRAPH_COMPUTE_FAILED,
                                "Model output shape is incompatible with the requested scale");
             return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
         }
         upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
+        if (output_dtype != UPSCALER_DTYPE_FLOAT32)
+        {
+            upscaler_convert_output_from_float32(legacy_temp_out, output, N, out_H, out_W,
+                                                 ctx->output_channels, output_dtype);
+        }
     }
+
+
+    free_io_buffers();
 
     if (own_profile)
     {
@@ -516,6 +657,13 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
     }
 
     return UPSCALER_SUCCESS;
+}
+
+int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N, int H, int W,
+                        int C, float *output, int out_H, int out_W, upscaler_scale_mode mode)
+{
+    return process_ex_impl(ctx, input, UPSCALER_DTYPE_FLOAT32, N, H, W, C, output,
+                           UPSCALER_DTYPE_FLOAT32, out_H, out_W, mode, NULL, NULL);
 }
 
 int upscaler_process_with_options(struct upscaler_context *ctx, const void *input, int N, int H,
@@ -585,7 +733,6 @@ int upscaler_process_with_options(struct upscaler_context *ctx, const void *inpu
     }
     int out_H = options->out_H > 0 ? options->out_H : H * scale;
     int out_W = options->out_W > 0 ? options->out_W : W * scale;
-    int out_C = ctx->output_channels;
 
     // The tiled pipeline always produces model-scale output; explicit
     // non-scale sizes are only meaningful on the process_ex path.
@@ -602,86 +749,29 @@ int upscaler_process_with_options(struct upscaler_context *ctx, const void *inpu
         return upscaler_process_tiled(ctx, input, N, H, W, C, output, options);
     }
 
-    // Non-tiled path: delegate to upscaler_process_ex, which caches the built
-    // graph (by shape/mode) and reuses scratch buffers across calls. Rebuilding
-    // the graph and re-uploading weights here on every call was the dominant
-    // cost of repeated non-tiled processing.
-    float *float_input = NULL;
-    const float *effective_input = (const float *)input;
-
-    if (options->input_dtype != UPSCALER_DTYPE_FLOAT32)
-    {
-        size_t input_size = (size_t)N * H * W * C;
-        float_input = (float *)malloc(input_size * sizeof(float));
-        if (!float_input)
-        {
-            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                               "Failed to allocate converted input buffer");
-            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-        }
-        upscaler_convert_input_to_float32(input, float_input, N, H, W, C, options->input_dtype);
-        effective_input = float_input;
-    }
-
-    // Progress at start (before compute, as before)
+    // Non-tiled path: delegate to the typed process_ex core, which caches
+    // the built graph (by shape/mode) and reuses scratch buffers across
+    // calls (rebuilding the graph and re-uploading weights here on every
+    // call was the dominant cost of repeated non-tiled processing). The
+    // core converts dtypes per IO band on eligible layouts, so no
+    // full-frame float copies are materialized; it fires the 0.5
+    // progress point after compute, before the caller's output is
+    // touched.
     if (options->progress_cb && !options->progress_cb(0.0f, options->progress_user_data))
     {
-        free(float_input);
+        upscaler_set_error(UPSCALER_ERROR_PROGRESS_CANCELLED,
+                           "Operation cancelled by progress callback");
         return UPSCALER_ERROR_PROGRESS_CANCELLED;
     }
 
-    // process_ex writes float32 NHWC. Write directly to the caller's output in
-    // the common float32/no-callback case; otherwise use a temporary buffer so
-    // dtype conversion (and a possible cancel at 0.5) keeps the old semantics
-    // of not touching the caller's output until the final copy/conversion.
-    size_t output_size = (size_t)N * out_H * out_W * out_C * sizeof(float);
-    float *float_output = (float *)output;
-    float *temp_output = NULL;
-    if (options->output_dtype != UPSCALER_DTYPE_FLOAT32 || options->progress_cb)
-    {
-        temp_output = (float *)malloc(output_size);
-        if (!temp_output)
-        {
-            free(float_input);
-            upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
-                               "Failed to allocate output buffer");
-            return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
-        }
-        float_output = temp_output;
-    }
-
-    int proc_result = upscaler_process_ex(ctx, effective_input, N, H, W, C, float_output, out_H,
-                                          out_W, options->scale_mode);
+    const int proc_result =
+        process_ex_impl(ctx, input, options->input_dtype, N, H, W, C, output,
+                        options->output_dtype, out_H, out_W, options->scale_mode,
+                        options->progress_cb, options->progress_user_data);
     if (proc_result != UPSCALER_SUCCESS)
     {
-        free(float_input);
-        free(temp_output);
-        return proc_result; // Error already set by upscaler_process_ex
+        return proc_result; // Error already set by process_ex_impl
     }
-
-    // Progress after compute (before converting/copying to the caller's output)
-    if (options->progress_cb && !options->progress_cb(0.5f, options->progress_user_data))
-    {
-        free(float_input);
-        free(temp_output);
-        return UPSCALER_ERROR_PROGRESS_CANCELLED;
-    }
-
-    if (temp_output)
-    {
-        if (options->output_dtype != UPSCALER_DTYPE_FLOAT32)
-        {
-            upscaler_convert_output_from_float32(temp_output, output, N, out_H, out_W, out_C,
-                                                 options->output_dtype);
-        }
-        else
-        {
-            memcpy(output, temp_output, output_size);
-        }
-    }
-
-    free(float_input);
-    free(temp_output);
 
     // Final progress callback
     if (options->progress_cb)

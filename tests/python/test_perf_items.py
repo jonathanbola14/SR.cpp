@@ -418,6 +418,35 @@ def test_item3_banded_io_matches_legacy():
     assert on.stdout == off.stdout, (on.stdout, off.stdout)
 
 
+def test_item3_typed_banded_io_matches_legacy():
+    """Non-F32 dtypes on the non-tiled path convert per IO band in the
+    typed process_ex core (no full-frame float copies) and must be
+    bit-identical to the legacy full-frame conversion path
+    (UPSCALER_BANDED_IO=0)."""
+    code = (
+        "import hashlib, sys, numpy as np\n"
+        f"sys.path.insert(0, {str(REPO_ROOT / 'bindings' / 'python')!r})\n"
+        "import upscaler\n"
+        "ctx = upscaler.UpscalerContext()\n"
+        f"ctx.load_model({str(MODEL_PATH)!r})\n"
+        "rng = np.random.default_rng(5)\n"
+        "img = rng.random((512, 768, 3)).astype(np.float32)\n"
+        "img_u8 = np.clip(img * 255.0 + 0.5, 0, 255).astype(np.uint8)\n"
+        "img_f16 = img.astype(np.float16)\n"
+        "DT = upscaler.DataType\n"
+        "cases = [('u8f32', img_u8, DT.UINT8, DT.FLOAT32), ('f32u8', img, DT.FLOAT32, DT.UINT8),"
+        " ('f16f16', img_f16, DT.FLOAT16, DT.FLOAT16)]\n"
+        "for name, arr, idt, odt in cases:\n"
+        "    out = ctx.upscale_with_options(arr, input_dtype=idt, output_dtype=odt)\n"
+        "    print(name, out.shape, hashlib.sha256(out.tobytes()).hexdigest())\n"
+    )
+    on = run_subprocess(code)
+    off = run_subprocess(code, env={"UPSCALER_BANDED_IO": "0"})
+    assert on.returncode == 0, on.stderr[-2000:]
+    assert off.returncode == 0, off.stderr[-2000:]
+    assert on.stdout == off.stdout, (on.stdout, off.stdout)
+
+
 def test_item3_dtype_uint8_roundtrip(ctx_auto):
     """uint8 in/out through the conversion buffer matches the float path
     (within quantization) and preserves constants exactly."""
