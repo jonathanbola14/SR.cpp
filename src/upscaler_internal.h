@@ -82,6 +82,30 @@ extern thread_local char g_last_error_msg[1024];
 void upscaler_set_error(upscaler_error_code code, const char *fmt, ...);
 void upscaler_clear_error(void);
 
+// SIGINT (Ctrl+C) cancellation plumbing (src/core/cancel_signal.cpp).
+// Processing entry points hold an UpscalerCancelGuard for their whole
+// duration: the outermost guard installs a native SIGINT handler that sets
+// a process-global flag (async-signal-safe) and restores the previous
+// handler when the depth returns to zero. This works while the calling
+// thread is blocked inside ggml compute -- unlike a Python-level handler,
+// which only runs between bytecodes and so never fires during a blocking
+// ctypes/pybind11 call. Poll with upscaler_check_cancelled() between
+// tiles/phases.
+bool upscaler_cancel_requested_internal(void);
+// Returns UPSCALER_ERROR_PROGRESS_CANCELLED (with the error set) when a
+// SIGINT was received during the current processing call, else
+// UPSCALER_SUCCESS.
+int upscaler_check_cancelled(void);
+
+class UpscalerCancelGuard
+{
+  public:
+    UpscalerCancelGuard();
+    ~UpscalerCancelGuard();
+    UpscalerCancelGuard(const UpscalerCancelGuard &) = delete;
+    UpscalerCancelGuard &operator=(const UpscalerCancelGuard &) = delete;
+};
+
 // Model detection
 upscaler_model_type upscaler_detect_model_type(struct gguf_context *gguf_ctx);
 void upscaler_extract_model_metadata(struct gguf_context *gguf_ctx, struct upscaler_context *ctx);
@@ -126,12 +150,12 @@ bool upscaler_alloc_weight_buffer(struct upscaler_context *uctx,
 
 // Load model weights into the allocated graph
 bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgraph *graph);
+
 // Drop pending weight infos (incl. DAT constant_data copies) after a failed
 // graph build/alloc, before upscaler_load_model_weights() gets to consume
 // them. Without this they are retained in the global registry until the
 // next graph build anywhere in the process.
 void upscaler_clear_pending_weight_infos(void);
-
 
 // Free the shared weight arena (segments + registry) held on the context.
 // Synchronizes the backend first; called from upscaler_free().

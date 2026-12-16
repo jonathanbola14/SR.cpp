@@ -102,6 +102,7 @@ set(GRAPH_ARCHS
 
 set(UPSCALER_SOURCES
     src/core/context_lifecycle.cpp
+    src/core/cancel_signal.cpp
     src/core/model_info.cpp
     src/core/context_init.cpp
     src/core/common_utils.cpp

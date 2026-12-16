@@ -234,6 +234,15 @@ extern "C"
     // Cancel any ongoing async operation
     int upscaler_cancel(struct upscaler_context *ctx);
 
+    // Non-zero if SIGINT (Ctrl+C) was received while a processing call was
+    // running. Processing entry points install a temporary SIGINT handler
+    // for their duration (restoring the previous handler on return) and
+    // poll this flag between tiles/phases, failing with
+    // UPSCALER_ERROR_PROGRESS_CANCELLED. A single graph compute is not
+    // interruptible mid-flight; use tiling to bound cancellation latency.
+    // The flag is cleared when a processing call installs its handler.
+    int upscaler_cancel_requested(void);
+
     // Get last error code
     upscaler_error_code upscaler_get_last_error(void);
 
