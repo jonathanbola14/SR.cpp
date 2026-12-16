@@ -101,10 +101,6 @@ namespace
                                             (size_t)rows * W * sizeof(float));
                 }
                 upscaler_profile_accum(&g_profile_data.input_upload_ms, t0);
-                if (int rc = upscaler_check_cancelled())
-                {
-                    return rc;
-                }
             }
         }
         return UPSCALER_SUCCESS;
@@ -114,8 +110,8 @@ namespace
     // output into staging and convert each band directly into the caller's
     // output (one batch element at a time, so bands land at their final
     // NHWC offsets). `direct` selects the layout exactly as
-    // upscaler_store_model_output_band does. Returns UPSCALER_SUCCESS, a
-    // cancel code, or UPSCALER_ERROR_GRAPH_COMPUTE_FAILED on layout mismatch.
+    // upscaler_store_model_output_band does. Returns UPSCALER_SUCCESS or
+    // UPSCALER_ERROR_GRAPH_COMPUTE_FAILED on layout mismatch.
     int banded_download_and_store(struct upscaler_context *ctx, struct ggml_tensor *output_tensor,
                                   const float *input, int N, int H, int W, int C, int out_H,
                                   int out_W, float *output, float *staging, bool direct)
@@ -152,10 +148,6 @@ namespace
                     {
                         return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
                     }
-                    if (int rc = upscaler_check_cancelled())
-                    {
-                        return rc;
-                    }
                 }
             }
             return UPSCALER_SUCCESS;
@@ -185,10 +177,6 @@ namespace
                 if (!ok)
                 {
                     return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
-                }
-                if (int rc = upscaler_check_cancelled())
-                {
-                    return rc;
                 }
             }
         }
@@ -363,13 +351,6 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
         ctx->graph_cached = true;
     }
 
-    // Covers a Ctrl+C received during a first-call graph build/weight
-    // upload: bail out before uploading input or computing.
-    if (int rc = upscaler_check_cancelled())
-    {
-        return rc;
-    }
-
     // Banded host IO eligibility: decided from the output tensor shape,
     // mirroring upscaler_store_model_output_band's layout checks. When
     // eligible, plane row-ranges move through one transient staging
@@ -492,15 +473,6 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
     }
     upscaler_profile_accum(&g_profile_data.compute_ms, t0);
 
-    // A single graph compute cannot be interrupted mid-flight, but a
-    // Ctrl+C received during it must still discard the result instead of
-    // reporting success.
-    if (int rc = upscaler_check_cancelled())
-    {
-        free(io_staging);
-        return rc;
-    }
-
     upscaler_dat_debug_dump(gf);
 
     if (use_banded_io)
@@ -536,13 +508,6 @@ int upscaler_process_ex(struct upscaler_context *ctx, const float *input, int N,
             return UPSCALER_ERROR_GRAPH_COMPUTE_FAILED;
         }
         upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
-    }
-
-    // A Ctrl+C landing during download/store (after the post-compute
-    // check) still cancels instead of reporting success.
-    if (int rc = upscaler_check_cancelled())
-    {
-        return rc;
     }
 
     if (own_profile)
