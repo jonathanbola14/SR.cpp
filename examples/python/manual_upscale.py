@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bindings/python"))
 
 import upscaler
-from upscaler.ctypes_bindings.exceptions import UpscalerError
+from upscaler.ctypes.exceptions import UpscalerError
 
 PRIMARY_MODEL = ROOT / "models/4x-UltraSharpV2.gguf"
 # Set to None to run only the primary model.

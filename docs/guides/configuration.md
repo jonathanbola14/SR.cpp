@@ -23,9 +23,9 @@ struct upscaler_context *ctx = upscaler_init_from_file(
     "model.gguf", UPSCALER_BACKEND_AUTO, -1);
 ```
 
-**Selection Priority** (when AUTO):
-1. Vulkan (if available and working)
-2. CUDA (if NVIDIA GPU present)
+**Selection Priority** (when AUTO, `src/device/backend_manager.cpp`):
+1. CUDA (if NVIDIA GPU present)
+2. Vulkan (if available and working)
 3. Metal (on macOS)
 4. OpenCL
 5. SYCL
@@ -171,12 +171,26 @@ upscaler_set_log_level(4);  // Debug
 
 ## Environment Variables
 
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `UPSCALER_LOG_LEVEL` | Override log level (0-4) | `export UPSCALER_LOG_LEVEL=4` |
-| `UPSCALER_NUM_THREADS` | Override CPU thread count | `export UPSCALER_NUM_THREADS=16` |
-| `UPSCALER_DEFAULT_BACKEND` | Default backend for AUTO | `export UPSCALER_DEFAULT_BACKEND=VULKAN` |
-| `VK_ICD_FILENAMES` | Vulkan ICD manifest (Linux) | `/usr/share/vulkan/icd.d/nvidia_icd.json` |
+| Variable | Default / behavior | Description |
+|----------|--------------------|-------------|
+| `UPSCALER_PROFILE` | unset (off) | `=1`: per-call `build/galloc/weight_upload/input_upload/compute/output_download/stitch` timings (in the tiled path `compute_ms` = submit time + event wait in wait/download) |
+| `UPSCALER_DAT_DEBUG` | unset (off) | `=1`: DAT tensor dumps |
+| `UPSCALER_PIPELINE_DEPTH` | auto, else 2 | Async pipeline slots, clamped to 1..4 (explicit option > env > auto > 2) |
+| `UPSCALER_SKIP_FINITE_CHECK` | unset (on) | `=1`: skip the per-tile non-finite scan + fresh-graph retry when stitching |
+| `UPSCALER_FEATHER` | unset (on) | `=0`: disable overlap feathering; legacy hard midpoint crop |
+| `UPSCALER_TILING_PERF_PROBE` | unset (off) | `=1` (opt-in): time candidate tiles in `suggest_tiling` and pick by throughput |
+| `UPSCALER_TILING_DEBUG` | unset (off) | `=1`: `[perf-probe]` and tiling debug lines |
+| `UPSCALER_TILE_GRAPH_CACHE_BYTES` | 512 MiB | Soft cap on retained tile-graph cache device bytes; `0` disables. Never evicts the 3 most recently used graphs |
+| `UPSCALER_SHARED_WEIGHTS` | unset (on) | `=0`: disable the shared weight arena — per-graph weight buffers with a full upload per graph build (pre-arena behavior) |
+| `UPSCALER_BANDED_IO` | unset (on) | `=0`: disable banded host IO in the non-tiled path — full-frame scratch transpose/download + full-frame dtype conversion instead of plane-row staging |
+| `UPSCALER_NUM_THREADS` | `hardware_concurrency` | CPU thread count. Precedence: `upscaler_set_num_threads()` > this env var > hardware concurrency |
+| `UPSCALER_VULKAN_FP16` | unset (off) | `=1`: opt in to FP16 on the Vulkan backend (`src/device/backend_manager.cpp`) |
+| `UPSCALER_BINDING` | `ctypes` | Python binding selection: `ctypes` (default, when `upscaler-ctypes/` is present) or `pybind11` |
+| `UPSCALER_LOG_LEVEL` | unset | Override log level (0-4) in the Python bindings |
+| `VK_ICD_FILENAMES` | — | Vulkan ICD manifest (Linux) |
+
+There is no `UPSCALER_DEFAULT_BACKEND` variable — AUTO priority is fixed in
+`src/device/backend_manager.cpp` (CUDA → Vulkan → Metal → OpenCL → SYCL → CPU).
 
 ---
 

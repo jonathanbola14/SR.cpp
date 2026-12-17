@@ -13,10 +13,14 @@ You need a GGUF model file (`.gguf`). For testing, generate a simple test model:
 ./build/examples/create_test_model build/test_model.gguf
 ```
 
-**For production**, download models from:
-- [Real-ESRGAN GGUF models](https://github.com/.../releases) (placeholder)
-- [ESRGAN models](https://github.com/.../releases) (placeholder)
-- Convert your own PyTorch models using [convert_model.py](../scripts/convert_model.py)
+**For production**, there is no model download in this repo: convert your own
+PyTorch models locally using [convert_model.py](../../scripts/convert_model.py):
+
+```bash
+# torch/gguf live in the repo .venv, not the system python3:
+.venv/bin/python scripts/convert_model.py \
+  --input model.pth --output model.gguf --arch realesrgan --scale 4
+```
 
 ---
 
@@ -141,7 +145,7 @@ int main(int argc, char **argv) {
 
 Build and run:
 ```bash
-# From build directory
+# From repo root
 ./build/examples/upscaler-minimal test_model.gguf input.ppm output.ppm
 ```
 
@@ -219,9 +223,14 @@ Saved to output.png
 - Metal: Only available on macOS
 
 ### Python: "Module not found"
+Build the pybind11 module with CMake (pip does not compile `_upscaler`), then
+run from the repo root so `bindings/python` is on the path (the root
+`pyproject.toml` sets pytest's `pythonpath=["bindings/python"]`; for a plain
+script use `PYTHONPATH=bindings/python`):
+
 ```bash
-pip install -e . --verbose
-# Or set PYTHONPATH
+cmake .. -DBUILD_PYTHON=ON   # from build/; the module lands beside bindings/python/upscaler/__init__.py
+cmake --build . -j$(nproc)
 PYTHONPATH=bindings/python python3 your_script.py
 ```
 

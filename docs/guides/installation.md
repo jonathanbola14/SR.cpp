@@ -64,12 +64,15 @@ cd upscaler-lib
 
 ### 2. Configure Build
 
-**Basic build (CPU only):**
+**Basic build (defaults):**
 ```bash
 mkdir -p build && cd build
-cmake ..
+cmake ..          # UPSCALER_VULKAN defaults ON; other GPU backends default OFF
 cmake --build . -j$(nproc)
 ```
+
+> Note: `UPSCALER_VULKAN` defaults to `ON` (root `CMakeLists.txt`), so a plain
+> `cmake ..` is *not* CPU-only. For a CPU-only build pass `-DUPSCALER_VULKAN=OFF`.
 
 **With Vulkan backend (recommended for Linux/Windows):**
 ```bash
@@ -89,7 +92,7 @@ cmake .. -DUPSCALER_METAL=ON
 cmake --build . -j$(nproc)
 ```
 
-**All backends + Python bindings + Examples + Tests:**
+**All applicable backends + Python bindings + Examples + Tests:**
 ```bash
 cmake .. \
   -DBUILD_EXAMPLES=ON \
@@ -97,25 +100,26 @@ cmake .. \
   -DBUILD_PYTHON=ON \
   -DUPSCALER_VULKAN=ON \
   -DUPSCALER_CUDA=ON \
-  -DUPSCALER_METAL=ON \
   -DUPSCALER_OPENCL=ON \
   -DUPSCALER_SYCL=ON
 cmake --build . -j$(nproc)
+# Metal (-DUPSCALER_METAL=ON) is macOS-only; do not enable it on Linux/Windows.
 ```
 
 ### 3. CMake Options Reference
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `BUILD_EXAMPLES` | `OFF` | Build C++ examples |
+| `BUILD_EXAMPLES` | `ON` | Build C++ examples |
 | `BUILD_TESTS` | `OFF` | Build C++ test suite |
-| `BUILD_PYTHON` | `OFF` | Build Python bindings (requires pybind11) |
-| `UPSCALER_VULKAN` | `OFF` | Enable Vulkan backend |
+| `BUILD_PYTHON` | `OFF` | Build Python bindings (requires pybind11; fails soft to OFF if pybind11 is missing) |
+| `BUILD_WEB` | `OFF` | Build web API (only if `web/` exists) |
+| `UPSCALER_VULKAN` | `ON` | Enable Vulkan backend |
 | `UPSCALER_CUDA` | `OFF` | Enable CUDA backend |
 | `UPSCALER_METAL` | `OFF` | Enable Metal backend (macOS only) |
 | `UPSCALER_OPENCL` | `OFF` | Enable OpenCL backend |
 | `UPSCALER_SYCL` | `OFF` | Enable SYCL backend |
-| `CMAKE_BUILD_TYPE` | `Release` | Build type: `Debug`, `Release`, `RelWithDebInfo` |
+| `CMAKE_BUILD_TYPE` | *(unset)* | Build type: `Debug`, `Release`, `RelWithDebInfo` (no default in the root `CMakeLists.txt`) |
 
 ---
 
@@ -123,14 +127,16 @@ cmake --build . -j$(nproc)
 
 ### Development Install (Editable)
 ```bash
-# From repo root (after building)
-pip install -e .
+# From repo root (after building). The package name is `upscaler`
+# (bindings/python/pyproject.toml); pip only installs the Python wrapper —
+# it does NOT compile the `_upscaler` extension. Build that with CMake first:
+mkdir -p build && cd build && cmake .. -DBUILD_PYTHON=ON && cmake --build . -j$(nproc) && cd ..
+pip install -e bindings/python
 ```
 
-### Production Install
-```bash
-pip install upscaler-lib
-```
+No install is needed for tests: the root `pyproject.toml` puts
+`bindings/python` on pytest's `pythonpath`, and the ctypes loader finds
+`build/libupscaler.so` — just run `pytest` from the repo root.
 
 ### Verify Installation
 ```python
@@ -155,7 +161,7 @@ cmake .. -DBUILD_PYTHON=ON -DUPSCALER_VULKAN=ON
 cmake --build . -j$(nproc)
 
 # The _upscaler module is written into the source tree at
-# bindings/python/upscaler/pybind11/_upscaler*.so (gitignored):
+# bindings/python/upscaler/_upscaler*.so (gitignored):
 cd ..
 PYTHONPATH=bindings/python python3 -c "import upscaler; print(upscaler.version())"
 ```
@@ -199,8 +205,10 @@ nvcc --version
 # Ensure shared library was built
 ls -la build/libupscaler.so*
 
-# Install in development mode
-pip install -e . --verbose
+# Rebuild the pybind11 module (pip does not compile it), then install the wrapper
+cmake .. -DBUILD_PYTHON=ON && cmake --build . -j$(nproc) && cd ..
+pip install -e bindings/python --verbose
+# Or skip the install: run from the repo root with PYTHONPATH=bindings/python
 ```
 
 ---
@@ -222,7 +230,7 @@ COPY . .
 RUN mkdir build && cd build && \
     cmake .. -DBUILD_PYTHON=ON -DUPSCALER_VULKAN=ON && \
     cmake --build . -j$(nproc) && \
-    cd .. && pip install -e .
+    cd .. && pip install -e bindings/python
 
 CMD ["python3", "-c", "import upscaler; print(upscaler.version())"]
 ```

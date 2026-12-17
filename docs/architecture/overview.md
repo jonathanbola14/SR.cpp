@@ -13,8 +13,8 @@ High-level design and component architecture of upscaler-lib.
   C API          │  C++ API           │  Python API (pybind11/ctypes)
   ──────────────────────────────────────────────────────────────
   upscaler.h     │  upscaler.h (C++)  │  upscaler/__init__.py
-                 │                    │  upscaler/ctypes_bindings/
-                 │                    │  upscaler/pybind11/ (_upscaler)
+                 │                    │  upscaler-ctypes/
+                 │                    │  upscaler/ (_upscaler, pybind11)
 ├─────────────────────────────────────────────────────────────────┤
                         Core Library (libupscaler)
 ├─────────────────────────────────────────────────────────────────┤

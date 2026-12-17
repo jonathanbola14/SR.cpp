@@ -12,7 +12,8 @@ upscaler-lib/
 │   ├── cpp/                   # C++ tests (test_api.cpp)
 │   └── python/                # pytest suites
 │       ├── test_upscaler.py   # Python API tests
-│       └── test_perf_items.py # Tiled-pipeline regression tests
+│       ├── test_perf_items.py # Tiled-pipeline regression tests
+│       └── test_blend.py      # Output-blending tests
 └── build/                     # Built artifacts (libupscaler.so, tests/cpp/test_api)
 ```
 
@@ -31,11 +32,11 @@ cmake --build . -j$(nproc)
 # Run test binary directly
 ./tests/cpp/test_api
 
-# Run with CTest (recommended)
+# Run with CTest (recommended; ctest must run from build/)
 ctest --output-on-failure
 
-# Run specific test
-./tests/cpp/test_api --gtest_filter=test_null_context
+# test_api is a plain main() — there is no --gtest_filter; run it whole:
+./tests/cpp/test_api
 
 # Verbose output
 ctest -V
@@ -47,34 +48,34 @@ ctest -j$(nproc)
 ### Python Tests
 
 ```bash
-# From repo root (required for module imports)
+# From repo root (required for module imports). No pip install needed: the
+# root pyproject.toml puts bindings/python on pytest's pythonpath and the
+# ctypes loader finds build/libupscaler.so. Use the SYSTEM pytest (the repo
+# .venv has NO pytest — it is only for convert_model.py/torch):
 cd /path/to/upscaler-lib
 
-# Install in development mode
-pip install -e .
+# Mandatory prep: tests skip unless build/test_model.gguf exists
+./build/examples/create_test_model build/test_model.gguf
 
-# Run tests
-python3 -m pytest tests/python/test_upscaler.py -v
-
-# Run with module syntax (as per AGENTS.md)
-pytest tests/python/test_upscaler.py
+# Run tests with the system pytest binary
+pytest tests/python/test_upscaler.py -v
 
 # Run specific test
-python3 -m pytest tests/python/test_upscaler.py::test_unified_api -v
+pytest tests/python/test_upscaler.py::test_unified_api -v
 
 # With coverage
-pip install pytest-cov
-python3 -m pytest tests/python/test_upscaler.py --cov=bindings/python/upscaler --cov-report=html
+pytest tests/python/test_upscaler.py --cov=bindings/python/upscaler --cov-report=html
 ```
 
 ### All Tests (CI Style)
 
 ```bash
-# From build directory
-ctest --output-on-failure -j$(nproc)
+# C++ tests: ctest runs in build/ (enable_testing() is at the root)
+cd build && ctest --output-on-failure -j$(nproc) && cd ..
 
-# From repo root - both C++ and Python
-ctest --output-on-failure -j$(nproc) && python3 -m pytest tests/python/test_upscaler.py -v
+# Python tests from repo root (system pytest, no pip install)
+./build/examples/create_test_model build/test_model.gguf  # if missing
+pytest tests/python/test_upscaler.py -v
 ```
 
 ---
@@ -82,6 +83,13 @@ ctest --output-on-failure -j$(nproc) && python3 -m pytest tests/python/test_upsc
 ## C++ Test Reference
 
 ### Existing Tests (test_api.cpp)
+
+> **Warning:** `assert()` is compiled out entirely in Release builds
+> (`NDEBUG`). Never put side-effecting calls inside `assert(...)` in
+> `tests/cpp/test_api.cpp` — the call vanishes and the test passes
+> vacuously. Hoist the call to a bool temp, then assert/REQUIRE on the
+> value (see the `ARENA_REQUIRE` pattern in `test_shared_weight_arena`).
+> The sketch below is illustrative, not the real test file.
 
 ```cpp
 #include "upscaler.h"

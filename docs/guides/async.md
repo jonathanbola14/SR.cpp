@@ -62,12 +62,9 @@ with upscaler.Context() as ctx:
         progress_callback=lambda p: print(f"Progress: {p*100:.1f}%")
     )
     
-    # Non-blocking wait with timeout
-    import time
-    while not ctx.is_done():  # Hypothetical - check actual API
-        time.sleep(0.1)
-        # Update UI, check for cancellation
-    
+    # There is no is_done()/poll API: wait() blocks until the result is ready.
+    # To keep the UI responsive, call wait() from a worker thread (below) and
+    # drive progress from the progress_callback instead of polling.
     output = ctx.wait()
 ```
 
@@ -538,7 +535,7 @@ switch (result) {
 5. **Keep callbacks fast** - Don't do heavy work in progress callbacks
 6. **Use threading for GUI** - Never block the main/UI thread
 7. **Tune pipeline depth** - Set `UPSCALER_PIPELINE_DEPTH=2..4` for GPU backends
-8. **Use persistent weights** - Weights uploaded once at model load (auto-enabled)
+8. **Shared weight arena** - Weights are deduplicated and uploaded once per context (auto-enabled; `UPSCALER_SHARED_WEIGHTS=0` restores per-graph buffers)
 
 ---
 ## Async Tile Pipeline (Phase 2)
@@ -601,44 +598,28 @@ with upscaler.Context() as ctx:
 
 ---
 
-## Persistent Weights (Phase 6)
+## Shared Weight Arena
 
-**Persistent weights** upload model weights to GPU **once at model load**, eliminating per-graph weight uploads.
-
-### Before (per-graph upload):
-```
-load_model(): Load GGUF to CPU
-process(): For each unique tile size:
-    1. Build graph
-    2. Upload ALL weights to GPU  ← repeated!
-    3. Process tiles
-```
-
-### After (persistent weights):
-```
-load_model(): Load GGUF to CPU + Upload ALL weights to GPU  ← once!
-process(): For each unique tile size:
-    1. Build graph
-    2. GPU→GPU copy weights  ← fast!
-    3. Process tiles
-```
-
-### Benefits
-
-- **Eliminates redundant weight uploads** (was once per unique tile size, max 4)
-- **GPU→GPU copy** via `ggml_backend_tensor_copy_async` (much faster than CPU→GPU)
-- **Automatic** - enabled by default for non-CPU backends
+Model weights live in a per-context **shared weight arena**
+(`src/processing/graph/weight_loading.cpp`): one deduplicated,
+uploaded-once backend copy of every weight payload per context. Each graph
+*binds* its weight tensors into arena slots (`WeightInfo::shared_entry`)
+instead of owning its own weight buffer, and already-uploaded payloads are
+skipped — so graphs for different tile sizes share the same uploaded
+weights. The arena is freed by `upscaler_free()`.
 
 ### Profiling Output
 
-With `UPSCALER_PROFILE=1`:
-```
-# Before persistent weights:
-[profile] tiles=36  weight_upload=45.23  ...
+With `UPSCALER_PROFILE=1`, `weight_upload=0.00` means an **arena hit**
+(the payload was already uploaded once for this context), not an
+upload-at-load-time step:
 
-# After persistent weights:
-[profile] tiles=36  weight_upload=0.00  ...  # Weights uploaded at load time!
 ```
+[profile] tiles=36  weight_upload=0.00  ...  # arena hit: weights already uploaded
+```
+
+Set `UPSCALER_SHARED_WEIGHTS=0` to restore per-graph weight buffers (a full
+upload per graph build, the pre-arena behavior).
 
 ---
 
@@ -646,9 +627,13 @@ With `UPSCALER_PROFILE=1`:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `UPSCALER_PIPELINE_DEPTH` | 2 | Async pipeline slots (1=serial, 2-4=async) |
-| `UPSCALER_PROFILE` | 0 | Enable per-tile profiling (1=on) |
+| `UPSCALER_PIPELINE_DEPTH` | 2 | Async pipeline slots (1=serial, 2-4=async). Precedence: explicit option > env (1..4) > auto-suggested > 2 (`process_tiled.cpp`) |
+| `UPSCALER_PROFILE` | unset (off) | Enable per-stage profiling (`=1` on) |
 | `UPSCALER_BINDING` | ctypes | Python binding: ctypes or pybind11 |
+| `UPSCALER_TILE_GRAPH_CACHE_BYTES` | 512 MiB | Soft cap on retained tile-graph cache device bytes; `0` disables |
+| `UPSCALER_SHARED_WEIGHTS` | unset (on) | `=0`: per-graph weight buffers instead of the shared weight arena |
+| `UPSCALER_SKIP_FINITE_CHECK` | unset (on) | `=1`: skip the per-tile non-finite scan + fresh-graph retry when stitching |
+| `UPSCALER_FEATHER` | unset (on) | `=0`: legacy hard midpoint crop instead of raised-cosine feather blending |
 
 ```bash
 # Maximum async performance

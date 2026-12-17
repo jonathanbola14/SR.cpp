@@ -11,8 +11,9 @@ GPU memory is limited. A 4K image (3840×2160) upscaled 4× becomes 15360×8640 
 Tiling solves this by:
 1. Splitting input into smaller overlapping tiles
 2. Processing each tile independently
-3. Stitching results using each tile's central region, so overlapping edge
-   predictions do not overwrite one another
+3. Stitching results with raised-cosine **feathering** across the overlap
+   (the default), so overlapping edge predictions blend instead of producing
+   seams. Set `UPSCALER_FEATHER=0` for the legacy hard midpoint crop.
 
 ---
 
@@ -25,7 +26,7 @@ import upscaler
 tiling = upscaler.TilingConfig(
     tile_width=512,      # Tile width in pixels
     tile_height=512,     # Tile height in pixels
-    tile_overlap=32,     # Context around tile edges; edge predictions are cropped when stitching
+    tile_overlap=32,     # Context around tile edges; feather-blended when stitching (UPSCALER_FEATHER=0 = legacy hard crop)
     batch_size=1         # Tiles processed in parallel (GPU memory permitting)
 )
 
@@ -66,7 +67,8 @@ tiling.batch_size = 1;
 ProcessOptions options;
 options.tiling = tiling;
 
-ctx.process_with_options(input_data, N, H, W, C, output_data, options);
+// The C++ wrapper takes const upscaler_process_options& (include/upscaler.h):
+ctx.process_with_options(input_data, N, H, W, C, output_data, options.to_c_options());
 ```
 
 ---
@@ -302,7 +304,7 @@ ProcessOptions options;
 options.tiling = TilingConfig{512, 512, 32, 1};
 options.progress_callback = progress_cb;
 
-ctx.process_with_options(input, N, H, W, C, output, options);
+ctx.process_with_options(input, N, H, W, C, output, options.to_c_options());
 ```
 
 ---
@@ -363,20 +365,26 @@ The async pipeline overlaps CPU (input prep, stitching) with GPU (compute) using
 
 ---
 
-## Persistent Weights (Automatic)
+## Shared Weight Arena (Automatic)
 
-Since v0.2+, **weights are uploaded to GPU once at model load** (persistent weights), not per tile size. This eliminates redundant uploads and uses fast GPU→GPU copies.
+Weights live in a per-context **shared weight arena**
+(`src/processing/graph/weight_loading.cpp`): one deduplicated,
+uploaded-once backend copy of every weight payload per context. Each graph
+*binds* its weight tensors into arena slots instead of owning (and
+re-uploading) its own weight buffer, so different tile sizes reuse the same
+uploaded weights.
 
 ```python
-# Weights uploaded to GPU here (once)
 with upscaler.Context() as ctx:
-    ctx.load_model("realesrgan-x4.gguf")  # Persistent weights enabled automatically
-    
-    # Tiled processing uses GPU→GPU weight copies (fast!)
+    ctx.load_model("realesrgan-x4.gguf")  # shared arena active by default
+
     output = ctx.upscale_with_options(large_img, tiling=tiling)
 ```
 
-Profiling shows `weight_upload=0.00` during tiling (upload happened at load time).
+Profiling shows `weight_upload=0.00` during tiling when the arena is hit —
+that means the weights were already uploaded once, *not* that they were
+uploaded at load time. Set `UPSCALER_SHARED_WEIGHTS=0` to restore the old
+per-graph buffers (a full upload per graph build).
 
 ---
 
@@ -435,5 +443,14 @@ print(should_use_tiling(7680, 4320, 4, 24576))  # True  (8K 4x = 720 MB)
 | `tile_height` | 512 | 256-2048 | Multiple of 64 preferred |
 | `tile_overlap` | 32 | 16-128 | ≥ receptive field / scale |
 | `batch_size` | 1 | 1-4 | Limited by GPU memory |
+| `pipeline_depth` | 2 | 1-4 | Async pipeline slots. Precedence: explicit option > `UPSCALER_PIPELINE_DEPTH` env > auto-suggested > 2 |
 
 **Start with defaults** (512×512, overlap 32, batch 1) and adjust based on your GPU memory and image sizes.
+
+Relevant environment variables (see [Configuration](configuration.md)):
+`UPSCALER_TILE_GRAPH_CACHE_BYTES` (tile-graph cache cap, default 512 MiB, `0`
+disables), `UPSCALER_SHARED_WEIGHTS=0` (per-graph weight buffers instead of
+the shared arena), `UPSCALER_BANDED_IO=0` (full-frame host IO in the
+non-tiled path), `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile
+non-finite scan + retry when stitching), and `UPSCALER_FEATHER=0` (legacy
+hard midpoint crop instead of feather blending).

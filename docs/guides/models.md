@@ -8,19 +8,24 @@ Understanding GGUF model format, supported architectures, and creating custom mo
 
 GGUF (GPT-GGML Unified Format) is a binary format for storing models with metadata. upscaler-lib uses GGUF to store:
 
-- **Model weights** (quantized tensors)
+- **Model weights** (tensors; the converter writes F32 — see below)
 - **Architecture metadata** (type, scale factor, channels)
 - **Author information** (name, description, version)
-- **Quantization info** (data type, block size)
 
 ### Required Metadata Keys
 
+The loader requires only `upscaler.scale_factor` to be present and `> 0`
+(any positive value, including 1x for denoise models — it is **not**
+validated per architecture; `src/core/model_info.cpp`). Architecture is
+detected **only** from `general.architecture`; tensor-name inference was
+removed, and there is no `upscaler.model_type` key (never read or written).
+
 | Key | Type | Description |
 |-----|------|-------------|
-| `upscaler.scale_factor` | UINT32 | Upscaling factor (2, 3, 4, 8) |
+| `upscaler.scale_factor` | UINT32 | Scale factor, any `> 0` (1x … 16x in practice; documented scales per arch below) |
 | `upscaler.input_channels` | UINT32 | Input channels (typically 3 for RGB) |
 | `upscaler.output_channels` | UINT32 | Output channels (typically 3) |
-| `general.architecture` | STRING | Architecture identifier |
+| `general.architecture` | STRING | Architecture identifier (see table below) |
 
 ### Optional Metadata Keys
 
@@ -30,24 +35,49 @@ GGUF (GPT-GGML Unified Format) is a binary format for storing models with metada
 | `general.author` | STRING | Author name |
 | `general.description` | STRING | Model description |
 | `general.version` | STRING | Model version |
-| `upscaler.model_type` | UINT32 | Enum: REALESRGAN=1, ESRGAN=2, etc. |
 
 ---
 
 ## Supported Architectures
 
+Scales below are the *documented* ones for each architecture; the loader
+only requires `upscaler.scale_factor > 0`.
+
+| Model type | GGUF `general.architecture` | Documented scales |
+|------------|-----------------------------|-------------------|
+| Real-ESRGAN | `realesrgan` | 2x, 4x, 8x, 16x |
+| ESRGAN | `esrgan` | 2x, 4x, 8x, 16x |
+| SRVGG / Anime / Video | `srvgg`, `realesrgan-anime`, `realesrgan-video` | 2x, 4x, 8x |
+| HAT | `hat` | 2x, 4x, 8x, 16x |
+| RCAN | `rcan` | 2x, 4x, 8x, 16x |
+| SRCNN / FSRCNN / ESPCN / VDSR | `srcnn`, `fsrcnn`, `espcn`, `vdsr` | 2x, 3x, 4x |
+| SwinIR | `swinir` | 2x, 4x, 8x |
+| BasicVSR (video) | `basicvsr` | 2x, 4x |
+| IconVSR (video) | `iconvsr` | 2x, 4x |
+| Swin2SR | `swin2sr` | 2x, 4x, 8x |
+| Waifu2x | `waifu2x` | 2x |
+| DAT | `dat` | 2x, 4x, 8x, 16x |
+| RealPLKSR (denoise/restore) | `realplksr` | 1x |
+| Custom / Unknown | `custom` or missing | Generic graph builder (see note under Custom) |
+
 ### Real-ESRGAN (`general.architecture = "realesrgan"`)
 - **Use case**: General photo enhancement, real-world images
-- **Scale factors**: 2x, 4x
-- **Models**: `realesrgan-x2`, `realesrgan-x4`, `realesrgan-anime-x4`
+- **Scale factors**: 2x, 4x, 8x, 16x (documented)
+- **Models**: `realesrgan-x2`, `realesrgan-x4` — note `realesrgan-anime-x4`
+  is **not** Real-ESRGAN: its `general.architecture` is `realesrgan-anime`,
+  which maps to SRVGG (below)
 - `realesr-general-x4v3.gguf` uses the compact SRVGG layout (`body.0` through
   `body.66`), including its learned PReLU activations, 4x pixel shuffle, and
   nearest-neighbor input residual.
 
 ### ESRGAN (`general.architecture = "esrgan"`)
 - **Use case**: Anime, artwork, illustrations
-- **Scale factors**: 4x
+- **Scale factors**: 2x, 4x, 8x, 16x (documented)
 - **Models**: `ESRGAN_x4`, `ESRGAN_anime_x4`
+
+### SRVGG (`general.architecture = "srvgg"`, `"realesrgan-anime"`, `"realesrgan-video"`)
+- **Use case**: Compact CNN (Real-ESRGAN anime/video variants, `realesr-general-x4v3`)
+- **Scale factors**: 2x, 4x, 8x (documented)
 
 ### Waifu2x (`general.architecture = "waifu2x"`)
 - **Use case**: Anime-style images, noise reduction
@@ -64,13 +94,33 @@ GGUF (GPT-GGML Unified Format) is a binary format for storing models with metada
 - **Scale factors**: 1x (denoise); `upscaler.scale_factor = 1` is valid
 - **Models**: `1xDeNoise_realplksr_otf`, `1xDeJPG_realplksr_otf`
 - Convert with:
-  `python scripts/convert_model.py --input model.pth --output model.gguf --arch realplksr --scale 1`
+  `.venv/bin/python scripts/convert_model.py --input model.pth --output model.gguf --arch realplksr --scale 1`
 - Notes: the global input residual is added inside the graph for 1x models, and
   the GroupNorm uses `norm_groups=4` with `eps=1e-5` (neosr defaults).
 
-### Custom (`general.architecture = "custom"`)
+### HAT (`general.architecture = "hat"`) / RCAN (`"rcan"`)
+- **Scale factors**: 2x, 4x, 8x, 16x (documented)
+
+### SRCNN / FSRCNN / ESPCN / VDSR (`"srcnn"`, `"fsrcnn"`, `"espcn"`, `"vdsr"`)
+- All four strings map to the same builder (`UPSCALER_MODEL_SRCNN`)
+- **Scale factors**: 2x, 3x, 4x (documented)
+
+### BasicVSR (`"basicvsr"`) / IconVSR (`"iconvsr"`) — video
+- **Scale factors**: 2x, 4x (documented)
+
+### Swin2SR (`general.architecture = "swin2sr"`)
+- **Scale factors**: 2x, 4x, 8x (documented); delegates to the HAT builder
+
+### DAT (`general.architecture = "dat"`)
+- **Scale factors**: 2x, 4x, 8x, 16x (documented)
+
+### Custom
 - **Use case**: User-trained models
 - **Requirements**: Must follow GGUF tensor naming conventions
+- Note: `"custom"` is **not** matched as a string in
+  `upscaler_detect_model_type()` (`src/core/model_info.cpp`). An unmatched or
+  missing `general.architecture` falls back to `UPSCALER_MODEL_CUSTOM` only
+  if `upscaler.scale_factor` exists, otherwise `UPSCALER_MODEL_UNKNOWN`.
 
 ### Convolution kernels per architecture
 
@@ -132,13 +182,18 @@ also supported.
 
 ### Quantization Support
 
+The converter writes **F32 only** (`convert_model.py` casts every tensor to
+float32) — Q4_K/Q5_K/Q8_0 files are **not produced** by `convert_model.py`,
+whatever older docs claimed. (ggml can load other types, but producing
+quantized GGUFs needs a different tool.)
+
 | Quantization | GGUF Type | Description |
 |--------------|-----------|-------------|
-| F32 | `F32` | Full precision float32 |
-| F16 | `F16` | Half precision float16 |
-| Q4_K | `Q4_K` | 4-bit quantized (K-means) |
-| Q5_K | `Q5_K` | 5-bit quantized |
-| Q8_0 | `Q8_0` | 8-bit quantized |
+| F32 | `F32` | Full precision float32 (what `convert_model.py` writes) |
+| F16 | `F16` | Half precision float16 (not produced by the converter) |
+| Q4_K | `Q4_K` | 4-bit quantized — **not produced by the converter** |
+| Q5_K | `Q5_K` | 5-bit quantized (not produced by the converter) |
+| Q8_0 | `Q8_0` | 8-bit quantized (not produced by the converter) |
 
 ---
 
@@ -196,47 +251,52 @@ if __name__ == "__main__":
 Use the conversion script to convert `.pth`/`.pt` models to GGUF:
 
 ```bash
-# Basic conversion
-python3 scripts/convert_model.py input_model.pth output_model.gguf
-
-# With explicit architecture
-python3 scripts/convert_model.py \
-    --architecture realesrgan \
-    --scale 4 \
-    input_model.pth output_model.gguf
-
-# With quantization
-python3 scripts/convert_model.py \
-    --quantize Q4_K \
-    input_model.pth output_model.gguf
+# torch/gguf live in the repo .venv (system python3 has no torch):
+.venv/bin/python scripts/convert_model.py \
+  --input model.pth --output model.gguf --arch realesrgan --scale 4
 ```
 
 ### convert_model.py Options
 
 ```bash
-python3 scripts/convert_model.py --help
+.venv/bin/python scripts/convert_model.py --help
 ```
 
+| Flag | Required | Default | Description |
+|------|----------|---------|-------------|
+| `--input` | yes | — | Input PyTorch model (`.pth`) |
+| `--output` | yes | — | Output GGUF model (`.gguf`) |
+| `--arch` | no | `realesrgan` | One of the `ARCHITECTURE_MAP` keys: `realesrgan`, `esrgan`, `srvgg`, `hat`, `rcan`, `srcnn`, `fsrcnn`, `espcn`, `vdsr`, `swinir`, `basicvsr`, `iconvsr`, `swin2sr`, `waifu2x`, `dat`, `realplksr`, `custom` |
+| `--scale` | no | `4` | Scale factor written to `upscaler.scale_factor` (e.g. 2, 4, 8, 16; `1` for denoise models) |
+| `--in-channels` | no | `3` | Input channels |
+| `--out-channels` | no | `3` | Output channels |
+
+There are no `--architecture`/`--quantize`/`--name`/`--author` flags and no
+positional arguments. The converter writes tensor names verbatim (after
+unwrapping `params_ema`/`params`/`model`/`state_dict`/`generator`/`g_ema`)
+and always writes F32 tensors.
+
+### Merging two checkpoints (`scripts/merge_models.py`)
+
+`scripts/merge_models.py` averages two checkpoints tensor-wise
+(`torch.lerp(a, b, alpha)`) and saves the merged state dict:
+
+```bash
+.venv/bin/python scripts/merge_models.py \
+  --model-a model_a.pth --model-b model_b.pth \
+  --output model_merged.pth --alpha 0.2
 ```
-usage: convert_model.py [-h] [--architecture ARCH] [--scale SCALE]
-                        [--quantize {F32,F16,Q4_K,Q5_K,Q8_0}]
-                        [--name NAME] [--author AUTHOR] [--description DESC]
-                        input output
 
-Convert PyTorch model to GGUF format for upscaler-lib.
+Defaults: `--model-a models/4xRealWebPhoto_v4_dat2.safetensors`,
+`--model-b models/4x-UltraSharpV2.safetensors`,
+`--output models/model_merged.pth`, `--alpha 0.2` (must be in [0, 1]; both
+checkpoints must have identical keys/shapes). Tensor keys/shapes must match
+exactly.
 
-positional arguments:
-  input                 Input .pth/.pt model file
-  output                Output .gguf model file
-
-optional arguments:
-  --architecture ARCH   Model architecture (realesrgan, esrgan, waifu2x, swinir, custom)
-  --scale SCALE         Scale factor (2, 3, 4, 8)
-  --quantize TYPE       Quantization type (default: F16)
-  --name NAME           Model display name
-  --author AUTHOR       Model author
-  --description DESC    Model description
-```
+> Caveat: weight averaging != output blending. Averaging weights of two
+> independently trained networks does not average their functions (hidden
+> units live in unrelated permutations). For blended *output*, use the
+> bindings' `upscale_blended` instead.
 
 ---
 
@@ -356,8 +416,8 @@ def validate_model(path):
                 return False, f"Missing required field: {field}"
         
         scale = fields["upscaler.scale_factor"].parts[0].data[0]
-        if scale not in [2, 3, 4, 8]:
-            return False, f"Unsupported scale factor: {scale}"
+        if scale <= 0:  # loader requires only presence and > 0 (any positive, incl. 1x)
+            return False, f"Invalid scale factor: {scale}"
             
         return True, "Valid model"
     except Exception as e:
@@ -388,15 +448,18 @@ print(f"Valid: {valid}, Message: {msg}")
 
 ### "Unsupported architecture"
 - Check `general.architecture` matches supported list
-- For custom models, use `"custom"`
+- Unmatched/missing architecture falls back to CUSTOM only if
+  `upscaler.scale_factor` exists, otherwise UNKNOWN (which fails to load)
 
 ### "Channel mismatch"
 - Input image channels must match `upscaler.input_channels`
 - Typical: 3 (RGB), some models use 1 (grayscale) or 4 (RGBA)
 
 ### "Scale factor not supported"
-- Model scale must be 2, 3, 4, or 8
-- Output dimensions = input * scale_factor
+- The loader only requires `upscaler.scale_factor` present and `> 0`
+  (1x denoise models are valid)
+- Output dimensions = input * scale_factor (unless an explicit output size
+  is given via `out_H`/`out_W`)
 
 ---
 

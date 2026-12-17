@@ -228,7 +228,7 @@ upscaler-lib/
 │   ├── processing/             # pipeline/ (execution) + graph/ (building, archs/)
 │   └── device/                 # Backend selection, device enumeration
 ├── bindings/python/
-│   └── upscaler/               # Python package: ctypes_bindings/, pybind11/
+│   └── upscaler/               # Python package: ctypes (upscaler-ctypes/), pybind11/
 ├── examples/                   # C++ examples (+ python/ manual demo)
 ├── tests/                      # cpp/ (test_api) and python/ (pytest suites)
 ├── ggml/                       # Vendored ggml (see AGENTS.md)
@@ -420,8 +420,8 @@ pip install -e . --no-build-isolation
 ### Add New C API Function
 1. Add declaration to `include/upscaler.h`
 2. Add implementation to appropriate `src/` file
-3. Add Python binding in `bindings/python/upscaler/pybind11/src/context.cpp`
-   (and the ctypes side under `bindings/python/upscaler/ctypes_bindings/`)
+3. Add Python binding in `bindings/python/upscaler/src/context.cpp`
+   (and the ctypes side under `bindings/python/upscaler/ctypes (upscaler-ctypes/)`)
 4. Add C++ wrapper in `include/upscaler.h` (C++ section)
 5. Add test in `tests/cpp/test_api.cpp`
 

@@ -7,12 +7,19 @@ Complete reference for the `upscaler` Python bindings.
 ## Installation
 
 ```bash
-# From source (after building)
-pip install -e .
-
-# Or install built package
-pip install upscaler-lib
+# From source (after building the C++ library, which produces the
+# pybind11 _upscaler module — pip itself does not compile it)
+pip install -e bindings/python
 ```
+
+The Python package is named `upscaler`. Two bindings are available and
+selected by the `UPSCALER_BINDING` environment variable: **ctypes is the
+default**; pybind11 is the fallback when the ctypes binding
+(`bindings/python/upscaler-ctypes/`, loaded by path as the internal
+`upscaler.ctypes`) is absent, and ctypes is used when the compiled
+pybind11 module is absent. The two bindings differ in a few details
+documented below (properties vs. `get_*()` methods, device listing
+dicts vs. objects, `load_model_from_bytes` vs. `load_model_from_buffer`).
 
 ---
 
@@ -39,6 +46,15 @@ upscaler.ModelType.REALESRGAN    # 1
 upscaler.ModelType.ESRGAN        # 2
 upscaler.ModelType.WAIFU2X       # 3
 upscaler.ModelType.SWINIR        # 4
+upscaler.ModelType.SRVGG         # 5
+upscaler.ModelType.HAT           # 6
+upscaler.ModelType.RCAN          # 7
+upscaler.ModelType.SRCNN         # 8
+upscaler.ModelType.BASICVSR      # 9
+upscaler.ModelType.ICONVSR       # 10
+upscaler.ModelType.SWIN2SR       # 11
+upscaler.ModelType.DAT           # 12
+upscaler.ModelType.REALPLKSR     # 13
 upscaler.ModelType.CUSTOM        # 100
 
 # Get name
@@ -86,8 +102,13 @@ upscaler.ErrorCode.CHANNEL_MISMATCH           # -10
 upscaler.ErrorCode.DIMENSION_MISMATCH         # -11
 upscaler.ErrorCode.TILE_PROCESSING_FAILED     # -12
 upscaler.ErrorCode.PROGRESS_CANCELLED         # -13
-upscaler.ErrorCode.UNKNOWN                    # -100
 ```
+
+> **Note:** `ErrorCode.UNKNOWN` (`-100`) exists only in the C enum
+> (`UPSCALER_ERROR_UNKNOWN`), not in the Python enums. In Python,
+> `error_code_name()`'s fallback for an unrecognised code returns `"UNKNOWN"`.
+> Likewise, `upscaler_model_type_name()` returns `"Unknown"` (title case, see
+> `src/core/common_utils.cpp`) for values with no case.
 
 ---
 
@@ -108,82 +129,67 @@ class Context:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.close()
     
-    def load_model(self, model_path: str, 
+    def load_model(self, model_path: str,
                    backend: BackendType = BackendType.AUTO,
-                   device_id: int = -1) -> None:
-        """Load model from file."""
-    
-    def load_model_from_buffer(self, data: bytes,
-                               backend: BackendType = BackendType.AUTO,
-                               device_id: int = -1) -> None:
-        """Load model from memory buffer."""
-    
-    def get_model_type(self) -> ModelType:
-        """Get model architecture type."""
-    
-    def get_scale_factor(self) -> int:
-        """Get upscale factor (2, 4, etc.)."""
-    
-    def get_input_channels(self) -> int:
-        """Get input channel count."""
-    
-    def get_output_channels(self) -> int:
-        """Get output channel count."""
-    
-    def get_backend_name(self) -> str:
-        """Get human-readable backend name."""
-    
-    def get_backend_type(self) -> BackendType:
-        """Get backend type enum."""
-    
-    def get_device_id(self) -> int:
-        """Get device index."""
-    
+                   device_id: int = -1) -> bool:
+        """Load model from file. Returns True on success."""
+
+    # Load from memory — the name differs per binding:
+    #   ctypes:   load_model_from_bytes(data, backend=..., device_id=-1) -> bool
+    #   pybind11: load_model_from_buffer(data, backend=..., device_id=-1) -> bool
+
     def get_model_info(self) -> ModelInfo:
-        """Get detailed model metadata."""
-    
-    def upscale(self, input_img: np.ndarray,
-                input_dtype: DataType = DataType.FLOAT32,
-                output_dtype: DataType = DataType.FLOAT32) -> np.ndarray:
-        """Basic upscale with dtype conversion."""
-    
-    def upscale_with_options(self, input_img: np.ndarray,
-                             tiling: Optional[TilingConfig] = None,
+        """Get detailed model metadata (see ModelInfo below)."""
+
+    def upscale(self, image: np.ndarray,
+                scale_mode: ScaleMode = ScaleMode.BICUBIC,
+                out_shape: Optional[tuple] = None) -> np.ndarray:
+        """Basic upscale. Dtypes are inferred from the array (use
+        upscale_with_options for explicit input/output dtypes)."""
+
+    def upscale_with_options(self, image: np.ndarray,
                              scale_mode: ScaleMode = ScaleMode.BICUBIC,
                              input_dtype: DataType = DataType.FLOAT32,
                              output_dtype: DataType = DataType.FLOAT32,
+                             tiling: Optional[TilingConfig] = None,
                              progress_callback: Optional[Callable[[float], bool]] = None,
+                             out_shape: Optional[tuple] = None,
+                             *,
                              blend_model: Optional[Union[str, Path, bytes]] = None,
                              blend_context: Optional["Context"] = None,
-                             blend_weight: float = 0.2
-                             ) -> np.ndarray:
+                             blend_weight: float = 0.2,
+                             blend_backend: Optional[BackendType] = None,
+                             blend_device_id: Optional[int] = None,
+                             blend_mode: str = "linear") -> np.ndarray:
         """Advanced upscale with full options (optional two-model blend)."""
 
-    def upscale_blended(self, input_img: np.ndarray,
-                        blend_model: Optional[Union[str, Path, bytes]] = None,
-                        blend_context: Optional["Context"] = None,
+    def upscale_blended(self, image: np.ndarray, *,
+                        blend_model=None, blend_context=None,
                         blend_weight: float = 0.2,
-                        **options) -> np.ndarray:
+                        blend_backend=None, blend_device_id=None,
+                        blend_mode: str = "linear",
+                        scale_mode: ScaleMode = ScaleMode.BICUBIC,
+                        input_dtype: DataType = DataType.FLOAT32,
+                        output_dtype: DataType = DataType.FLOAT32,
+                        tiling: Optional[TilingConfig] = None,
+                        progress_callback=None,
+                        out_shape: Optional[tuple] = None) -> np.ndarray:
         """Upscale with a second model and blend the outputs."""
 
-    def upscale_async(self, input_img: np.ndarray,
-                      scale_mode: ScaleMode = ScaleMode.BICUBIC) -> None:
-        """Start async upscale."""
-    
-    def upscale_async_with_options(self, input_img: np.ndarray,
-                                    tiling: Optional[TilingConfig] = None,
-                                    scale_mode: ScaleMode = ScaleMode.BICUBIC,
-                                    input_dtype: DataType = DataType.FLOAT32,
-                                    output_dtype: DataType = DataType.FLOAT32,
-                                    progress_callback: Optional[Callable[[float], bool]] = None
-                                    ) -> None:
-        """Start async upscale with options."""
-    
+    def upscale_async(self, image: np.ndarray,
+                      scale_mode: ScaleMode = ScaleMode.BICUBIC,
+                      out_shape: Optional[tuple] = None) -> np.ndarray:
+        """Start async upscale; returns the result array (see note below)."""
+
+    def upscale_async_with_options(self, image: np.ndarray, ...) -> np.ndarray:
+        """ctypes only: synchronous delegation returning the result array.
+        Absent in the pybind11 binding — use upscale_with_options there."""
+
     def wait(self) -> np.ndarray:
         """Wait for async operation and return result."""
-    
-    def cancel(self) -> None:
-        """Cancel ongoing async operation."""
+
+    def cancel(self) -> bool:
+        """Cancel ongoing async operation. Returns True if one was cancelled."""
     
     def print_info(self) -> None:
         """Print model info to stdout."""
@@ -192,8 +198,9 @@ class Context:
         """Release resources."""
     
     @staticmethod
-    def enumerate_devices(backend_type: BackendType) -> List[DeviceInfo]:
-        """List available devices for backend."""
+    def enumerate_devices(backend_type: BackendType) -> list:
+        """List available devices: List[Dict] in ctypes, DeviceInfo
+        objects in pybind11 (see Device Selection)."""
     
     @staticmethod
     def get_default_device(backend_type: BackendType) -> int:
@@ -212,6 +219,47 @@ class Context:
         """Set log level: 0=none, 1=error, 2=warn, 3=info, 4=debug."""
 ```
 
+#### Model-info accessors: properties (ctypes) vs `get_*()` (pybind11)
+
+The ctypes binding exposes these as **properties**; the pybind11 binding
+exposes `get_*()` **methods**. Both wrap the same C getters:
+
+| ctypes (property) | pybind11 (method) | Returns |
+|-------------------|-------------------|---------|
+| `ctx.model_type` | `ctx.get_model_type()` | `ModelType` |
+| `ctx.model_type_name` | `ctx.get_model_type_name()` | `str` |
+| `ctx.scale_factor` | `ctx.get_scale_factor()` | `int` |
+| `ctx.input_channels` | `ctx.get_input_channels()` | `int` |
+| `ctx.output_channels` | `ctx.get_output_channels()` | `int` |
+| `ctx.backend_name` | `ctx.get_backend_name()` | `str` |
+| `ctx.backend_type` | `ctx.get_backend_type()` | `BackendType` |
+| `ctx.device_id` | `ctx.get_device_id()` | `int` |
+
+Under the default ctypes binding, write `ctx.scale_factor`, **not**
+`ctx.get_scale_factor()`.
+
+#### Async notes
+
+- `upscale_async(...)` **returns the result array** directly.
+- `upscale_async_with_options(...)` (ctypes) is a **synchronous delegation**
+  returning the result — it does not start background work, so no
+  `wait()` follows it. The pybind11 binding has no
+  `upscale_async_with_options`; use `upscale_with_options` there.
+- `wait()` returns the result array; `cancel()` returns `bool`.
+
+#### Auto-tiling helpers
+
+```python
+ctx.suggest_tiling(width, height, scale_mode=upscaler.ScaleMode.BICUBIC)  # -> TilingConfig
+
+ctx = upscaler.Context.from_config(config)  # classmethod: UpscalerConfig -> Context
+```
+
+`suggest_tiling` probes device memory and returns a `TilingConfig`
+(including `pipeline_depth`) sized for the image; pass it as
+`tiling=` to `upscale_with_options`. `Context.from_config(config)`
+builds a context from an `UpscalerConfig` object.
+
 ---
 
 ## Config Classes
@@ -219,33 +267,41 @@ class Context:
 ### TilingConfig
 ```python
 class TilingConfig:
-    def __init__(self, 
+    def __init__(self,
                  tile_width: int = 512,
                  tile_height: int = 512,
                  tile_overlap: int = 32,
-                 batch_size: int = 1):
+                 batch_size: int = 1,
+                 pipeline_depth: int = 2):
         """
         tile_width:  Width of each tile (pixels)
         tile_height: Height of each tile (pixels)
         tile_overlap: Overlap between tiles (prevents seams)
         batch_size:  Tiles processed in parallel (GPU memory permitting)
+        pipeline_depth: Async pipeline slots (1=serial, 2-4 async; default 2)
         """
 ```
 
 ### ProcessOptions
-```python
-class ProcessOptions:
-    def __init__(self,
-                 scale_mode: ScaleMode = ScaleMode.BICUBIC,
-                 input_dtype: DataType = DataType.FLOAT32,
-                 output_dtype: DataType = DataType.FLOAT32,
-                 tiling: Optional[TilingConfig] = None,
-                 progress_callback: Optional[Callable[[float], bool]] = None):
-        """
-        progress_callback: Function(progress: float) -> bool
-                          Return False to cancel, True to continue
-        """
-```
+
+There is **no kwargs constructor** in either binding — do not write
+`ProcessOptions(tiling=..., input_dtype=...)`. The two bindings differ:
+
+- **ctypes:** `ProcessOptions` is a `ctypes.Structure` (low-level mirror of
+  `upscaler_process_options`). Set fields by attribute assignment; the
+  callback field is named `progress_cb`, and the struct ends with
+  `out_H`/`out_W`. This type is internal plumbing — prefer
+  `ctx.upscale_with_options(image, tiling=..., out_shape=...)`.
+- **pybind11:** `ProcessOptions()` takes **no arguments**; assign attributes
+  (`scale_mode`, `input_dtype`, `output_dtype`, `tiling`,
+  `progress_callback`) after construction. It has **no `out_H`/`out_W`** —
+  explicit output size in Python goes through the `out_shape` parameter of
+  `upscale()` / `upscale_with_options()` / `upscale_blended()`, which each
+  binding forwards to `out_H`/`out_W` internally.
+
+In normal Python code you rarely construct `ProcessOptions` at all: pass
+`scale_mode=`, `input_dtype=`, `output_dtype=`, `tiling=`,
+`progress_callback=` and `out_shape=` directly to `upscale_with_options`.
 
 ---
 

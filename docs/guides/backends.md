@@ -196,7 +196,7 @@ tiling = upscaler.TilingConfig(1024, 1024, 64)
 ### Requirements
 - Any x86_64 or ARM64 CPU
 - No GPU required
-- OpenMP for multi-threading (auto-enabled)
+- Thread count via `upscaler_set_num_threads()` / `UPSCALER_NUM_THREADS` (setter > env > hardware concurrency, `src/device/backend_manager.cpp`); there is no OpenMP in `src/`
 
 ### Performance Characteristics
 - **Strengths**: Universal compatibility, no driver issues, deterministic
@@ -220,13 +220,12 @@ upscaler.Context.set_num_threads(16)
 
 ### Optimization Tips
 ```bash
-# Use all physical cores (not hyperthreads)
-export OMP_NUM_THREADS=8
-export OMP_PROC_BIND=TRUE
-export OMP_PLACES=cores
-
-# For AMD Zen: enable AVX2
-export OMP_DYNAMIC=FALSE
+# Thread count: setter > env > hardware concurrency (no OpenMP in src/)
+export UPSCALER_NUM_THREADS=8
+```
+```python
+# Or from Python (call between processing calls, not during compute)
+upscaler.set_num_threads(8)
 ```
 
 ### When to Use CPU
@@ -328,7 +327,10 @@ export OMP_DYNAMIC=FALSE
 
 ## Performance Benchmarks
 
-*Approximate relative performance (Real-ESRGAN 4×, 512×512 input)*
+> **Illustrative only — not measured.** The table below has no source in this
+> repo (no benchmark harness produced these numbers); treat it as a rough
+> sketch of relative ordering, not data. Measure on your own hardware/model
+> (e.g. with `UPSCALER_PROFILE=1`) before drawing conclusions.
 
 | Backend | Hardware | Time | Relative |
 |---------|----------|------|----------|
@@ -406,11 +408,21 @@ cmake .. \
   -DUPSCALER_OPENCL=OFF \
   -DUPSCALER_SYCL=OFF
 
-# Check which backends are built
-./build/examples/upscaler-minimal --list-backends
-# Or in Python
+# There is no --list-backends flag or get_supported_backends(); enumerate
+# devices / get the active backend name instead:
+```
+
+```c
+// C API
+upscaler_device_info devices[16];
+int count = upscaler_enumerate_devices(UPSCALER_BACKEND_AUTO, devices, 16);
+const char *name = upscaler_get_backend_name(ctx);  // active backend of a context
+```
+
+```python
 import upscaler
-print(upscaler.Context.get_supported_backends())
+devices = upscaler.Context.enumerate_devices(upscaler.BackendType.AUTO)
+print(ctx.get_backend_name())  # after load_model(...)
 ```
 
 ---

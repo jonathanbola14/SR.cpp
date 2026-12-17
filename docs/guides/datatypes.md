@@ -8,17 +8,17 @@ Understanding float32, float16, uint8 handling and automatic conversion in upsca
 
 | Enum (Python) | C Enum | Description | Range | Bytes |
 |---------------|--------|-------------|-------|-------|
-| `DataType.FLOAT32` | `UPSCALER_DTYPE_FLOAT32` | 32-bit float | [0, 1] | 4 |
-| `DataType.FLOAT16` | `UPSCALER_DTYPE_FLOAT16` | 16-bit float | [0, 1] | 2 |
+| `DataType.FLOAT32` | `UPSCALER_DTYPE_FLOAT32` | 32-bit float | (unclamped) | 4 |
+| `DataType.FLOAT16` | `UPSCALER_DTYPE_FLOAT16` | 16-bit float | (unclamped) | 2 |
 | `DataType.UINT8` | `UPSCALER_DTYPE_UINT8` | 8-bit unsigned int | [0, 255] | 1 |
 
 ---
 
 ## Default Behavior
 
-**Internal processing always uses float32 [0, 1]**
+**Internal processing always uses float32**
 
-The library automatically converts input to float32, processes, then converts to requested output type.
+The library automatically converts input to float32, processes, then converts to requested output type. Note the output conversion does **not** clamp float32/float16 to [0, 1] (`src/processing/pipeline/convert.cpp`): only the `uint8` conversion clamps (to [0, 255], with rounding). Values outside [0, 1] are preserved in float32/float16 outputs — clip yourself before saving/displaying.
 
 ```python
 import upscaler
@@ -98,7 +98,8 @@ options.output_dtype = UPSCALER_DTYPE_UINT8;
 std::vector<uint8_t> input = ...;
 std::vector<uint8_t> output;
 
-ctx.process_with_options(input.data(), N, H, W, C, output.data(), options);
+// The C++ wrapper takes const upscaler_process_options& (include/upscaler.h):
+ctx.process_with_options(input.data(), N, H, W, C, output.data(), options.to_c_options());
 ```
 
 ---
@@ -115,17 +116,18 @@ ctx.process_with_options(input.data(), N, H, W, C, output.data(), options);
 
 ### Output Conversion (from internal float32)
 
-| Output Type | Conversion Formula |
-|-------------|-------------------|
-| `uint8` [0, 255] | `uint8 = clamp(float32 * 255.0f + 0.5f, 0, 255)` |
-| `float16` [0, 1] | `float16 = (half)clamp(float32, 0, 1)` |
-| `float32` [0, 1] | No conversion (direct use) |
+| Output Type | Conversion (`upscaler_convert_output_from_float32`, `convert.cpp`) |
+|-------------|---------------------------------------------------------------------|
+| `uint8` [0, 255] | `uint8 = clamp(float32 * 255.0f, 0, 255) + 0.5f` cast — clamped and rounded |
+| `float16` | Converted to half precision **without** any [0, 1] clamp |
+| `float32` | `memcpy` — no conversion, no clamp |
 
 ### Clamping Behavior
 
-- **Output is always clamped** to valid range
-- `float32`/`float16`: Clamped to [0, 1]
-- `uint8`: Clamped to [0, 255] with rounding
+- **Only `uint8` output is clamped** (to [0, 255], with rounding)
+- `float32` output is copied verbatim; `float16` is converted without clamping
+- So float outputs can legitimately contain values < 0 or > 1; clip before
+  saving to an 8-bit image if you need [0, 1]
 
 ---
 
@@ -274,7 +276,7 @@ out = ctx.upscale(img, input_dtype=upscaler.DataType.FLOAT32)
 
 ```python
 # Output is ALWAYS clamped, but if you manipulate before save:
-output = ctx.upscale(img)  # float32 [0, 1]
+output = ctx.upscale(img)  # float32 (unclamped)
 
 # Manual manipulation
 output = output * 1.2  # Boost brightness - may exceed 1.0!
