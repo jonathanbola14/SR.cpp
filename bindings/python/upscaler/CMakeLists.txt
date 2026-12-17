@@ -23,10 +23,10 @@ pybind11_add_module(_upscaler ${SOURCES})
 # Link against upscaler and ggml
 target_link_libraries(_upscaler PRIVATE upscaler_shared ggml)
 
-# Output the module into the source pybind11/ package directory (gitignored
+# Output the module into the source upscaler/ package directory (gitignored
 # *.so): the in-tree wrapper does `from ._upscaler import *`, so the .so must
 # sit beside it. This is the editable-build convention; `cmake --install`
-# still installs the target to site-packages/upscaler/pybind11 below.
+# still installs the target to site-packages/upscaler below.
 set_target_properties(_upscaler PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     PREFIX ""
@@ -35,5 +35,5 @@ set_target_properties(_upscaler PROPERTIES
 
 # Install target (optional)
 install(TARGETS _upscaler
-    LIBRARY DESTINATION ${Python3_SITEARCH}/upscaler/pybind11
+    LIBRARY DESTINATION ${Python3_SITEARCH}/upscaler
 )

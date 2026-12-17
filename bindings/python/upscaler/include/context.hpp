@@ -77,6 +77,10 @@ public:
 
     void print_info() const;
 
+    // Suggest optimal tiling configuration
+    TilingConfig suggest_tiling(int width, int height,
+                                ScaleMode scale_mode = ScaleMode::BICUBIC);
+
     // Main upscale function accepting numpy arrays
     py::array_t<float> upscale(const py::array_t<float> &input,
                                ScaleMode mode = ScaleMode::BICUBIC,

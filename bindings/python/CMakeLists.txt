@@ -3,7 +3,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
 find_package(pybind11 REQUIRED)
 
 # Add pybind11 subdirectory which builds the _upscaler module
-add_subdirectory(upscaler/pybind11)
+add_subdirectory(upscaler)
 
 # Also install the Python package files
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/upscaler/

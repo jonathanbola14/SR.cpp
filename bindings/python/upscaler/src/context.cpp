@@ -30,7 +30,7 @@ namespace
     try
     {
         py::object exc =
-            py::module_::import("upscaler.ctypes_bindings.exceptions").attr("CancellationError");
+            py::module_::import("upscaler.ctypes.exceptions").attr("CancellationError");
         PyErr_SetString(exc.ptr(), message.c_str());
     }
     catch (...)
@@ -165,6 +165,26 @@ void PyUpscalerContext::print_info() const {
     if (!ctx_)
         throw std::runtime_error("No model loaded");
     upscaler_print_info(ctx_.get());
+}
+
+TilingConfig PyUpscalerContext::suggest_tiling(int width, int height, ScaleMode scale_mode) {
+    if (!ctx_)
+        throw std::runtime_error("No model loaded");
+
+    upscaler_process_options c_options = UPSCALER_PROCESS_OPTIONS_DEFAULT;
+    c_options.scale_mode = static_cast<upscaler_scale_mode>(scale_mode);
+    c_options.input_dtype = static_cast<upscaler_dtype>(DataType::FLOAT32);
+    c_options.output_dtype = static_cast<upscaler_dtype>(DataType::FLOAT32);
+
+    upscaler_tiling_config c_tiling;
+    int result = upscaler_suggest_tiling(ctx_.get(), width, height, &c_options, &c_tiling);
+    if (result != UPSCALER_SUCCESS) {
+        throw std::runtime_error("suggest_tiling failed: " +
+                                 std::string(upscaler_get_last_error_message()));
+    }
+
+    return TilingConfig{c_tiling.tile_width, c_tiling.tile_height, c_tiling.tile_overlap,
+                        c_tiling.batch_size, c_tiling.pipeline_depth};
 }
 
     // Main upscale function accepting numpy arrays
@@ -308,8 +328,8 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
         out_dtype = py::dtype::of<float>();
         break;
     case DataType::FLOAT16:
-        out_dtype = py::dtype::of<uint16_t>();
-        break; // FP16 as uint16_t
+        out_dtype = py::dtype("float16");
+        break;
     case DataType::UINT8:
         out_dtype = py::dtype::of<uint8_t>();
         break;
@@ -320,10 +340,33 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
     py::array output(out_dtype, out_shape_vec);
     py::buffer_info out_buf = output.request();
 
-    // Ensure input is C-contiguous
+    // Ensure input is C-contiguous and convert to requested input dtype
     py::array input_contig = input;
     if (!(input_contig.flags() & py::array::c_style)) {
         input_contig = py::array(input);
+    }
+
+    // Convert input dtype if needed (match ctypes bindings behavior)
+    py::array input_converted = input_contig;
+    py::dtype target_input_dtype;
+    switch (input_dtype) {
+    case DataType::FLOAT32:
+        target_input_dtype = py::dtype::of<float>();
+        break;
+    case DataType::FLOAT16:
+        target_input_dtype = py::dtype("float16");
+        break;
+    case DataType::UINT8:
+        target_input_dtype = py::dtype::of<uint8_t>();
+        break;
+    default:
+        target_input_dtype = py::dtype::of<float>();
+    }
+    if (!input_converted.dtype().is(target_input_dtype)) {
+        input_converted = input_converted.attr("astype")(target_input_dtype);
+    }
+    if (!(input_converted.flags() & py::array::c_style)) {
+        input_converted = py::array(input_converted);
     }
 
     // Build C options
@@ -376,7 +419,7 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
         auto ctx_snapshot = ctx_;
         py::gil_scoped_release release;
         result = upscaler_process_with_options(
-            ctx_snapshot.get(), static_cast<const void *>(input_contig.data()), N, H, W, C,
+            ctx_snapshot.get(), static_cast<const void *>(input_converted.data()), N, H, W, C,
             static_cast<void *>(out_buf.ptr), &c_options);
     }
     throw_if_cancelled(result);
@@ -660,6 +703,10 @@ void bind_context(py::module_ &m) {
         .def("get_device_id", &PyUpscalerContext::get_device_id)
         .def("get_model_info", &PyUpscalerContext::get_model_info)
         .def("print_info", &PyUpscalerContext::print_info)
+        .def("suggest_tiling", &PyUpscalerContext::suggest_tiling,
+             py::arg("width"), py::arg("height"),
+             py::arg("scale_mode") = ScaleMode::BICUBIC,
+             "Suggest optimal tiling configuration for given dimensions.")
         .def("upscale", &PyUpscalerContext::upscale, py::arg("input"),
              py::arg("mode") = ScaleMode::BICUBIC,
              py::arg("out_shape") = py::tuple(),
@@ -667,7 +714,7 @@ void bind_context(py::module_ &m) {
              "upscaled array.")
         .def("upscale_with_options",
               [](PyUpscalerContext& self,
-                 const py::array& input,
+                 const py::array& image,
                  ScaleMode scale_mode,
                  DataType input_dtype,
                  DataType output_dtype,
@@ -678,11 +725,11 @@ void bind_context(py::module_ &m) {
                   TilingConfig tiling_local;
                   if (!tiling.is_none()) {
                       tiling_local = tiling.cast<TilingConfig>();
-                      return self.upscale_with_options(input, scale_mode, input_dtype, output_dtype, &tiling_local, progress_callback, out_shape);
+                      return self.upscale_with_options(image, scale_mode, input_dtype, output_dtype, &tiling_local, progress_callback, out_shape);
                   }
-                  return self.upscale_with_options(input, scale_mode, input_dtype, output_dtype, nullptr, progress_callback, out_shape);
+                  return self.upscale_with_options(image, scale_mode, input_dtype, output_dtype, nullptr, progress_callback, out_shape);
               },
-              py::arg("input"),
+              py::arg("image"),
               py::arg("scale_mode") = ScaleMode::BICUBIC,
               py::arg("input_dtype") = DataType::FLOAT32,
               py::arg("output_dtype") = DataType::FLOAT32,
