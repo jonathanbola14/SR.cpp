@@ -19,8 +19,8 @@ invariants (pipeline, tiling, memory, bindings layout) read
 
 ```bash
 # Clone your fork
-git clone https://github.com/YOUR_USERNAME/upscaler-lib.git
-cd upscaler-lib
+git clone https://github.com/YOUR_USERNAME/SR.cpp.git
+cd SR.cpp
 
 # Build the library (from repo root)
 mkdir -p build && cd build

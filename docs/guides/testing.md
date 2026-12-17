@@ -7,7 +7,7 @@ Comprehensive guide to running and writing tests for upscaler-lib.
 ## Test Structure
 
 ```
-upscaler-lib/
+SR.cpp/
 ├── tests/
 │   ├── cpp/                   # C++ tests (test_api.cpp)
 │   └── python/                # pytest suites
@@ -49,7 +49,7 @@ ctest -j$(nproc)
 # root pyproject.toml puts bindings/python on pytest's pythonpath and the
 # ctypes loader finds build/libupscaler.so. Use the SYSTEM pytest (the repo
 # .venv has NO pytest — it is only for convert_model.py/torch):
-cd /path/to/upscaler-lib
+cd /path/to/SR.cpp
 
 # Mandatory prep: tests skip unless build/test_model.gguf exists
 ./build/examples/create_test_model build/test_model.gguf

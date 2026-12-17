@@ -58,8 +58,8 @@ choco install cmake vulkansdk python
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/jonathan/upscaler-lib.git
-cd upscaler-lib
+git clone https://github.com/jonathanbola14/SR.cpp.git
+cd SR.cpp
 ```
 
 ### 2. Configure Build

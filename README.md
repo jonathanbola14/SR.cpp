@@ -36,8 +36,8 @@ models. The architecture is detected from GGUF metadata; the full table is in th
 ## Build and install
 
 ```bash
-git clone https://github.com/jonathan/upscaler-lib.git
-cd upscaler-lib
+git clone https://github.com/jonathanbola14/SR.cpp.git
+cd SR.cpp
 mkdir -p build && cd build
 cmake .. -DBUILD_PYTHON=ON -DUPSCALER_VULKAN=ON
 cmake --build . -j"$(nproc)"
@@ -100,7 +100,7 @@ Full index: [`docs/index.md`](docs/index.md).
 ## Project structure
 
 ```
-upscaler-lib/
+SR.cpp/
 ├── include/               # Public C API header (upscaler.h) with the C++ RAII wrapper
 ├── src/                   # C++ implementation
 │   ├── core/              # Context lifecycle, model info, error/cancel handling

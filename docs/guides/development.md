@@ -43,11 +43,11 @@ pip install mkdocs mkdocs-material mkdocstrings
 ### 1. Fork and Clone
 ```bash
 # Fork on GitHub, then:
-git clone https://github.com/YOUR_USERNAME/upscaler-lib.git
-cd upscaler-lib
+git clone https://github.com/YOUR_USERNAME/SR.cpp.git
+cd SR.cpp
 
 # Add upstream
-git remote add upstream https://github.com/jonathan/upscaler-lib.git
+git remote add upstream https://github.com/jonathanbola14/SR.cpp.git
 ```
 
 ### 2. Create Virtual Environment
@@ -218,7 +218,7 @@ flake8 bindings/python/upscaler/
 ## Project Structure
 
 ```
-upscaler-lib/
+SR.cpp/
 ├── CMakeLists.txt              # Root CMake: library targets, options, subdirs
 ├── include/
 │   ├── upscaler.h              # Public C API

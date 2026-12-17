@@ -105,11 +105,11 @@ int main(int argc, char** argv) {
 ./build/examples/upscaler-minimal model.gguf input.ppm output.ppm
 
 # Or compile standalone (upscaler.h includes <ggml.h>/<gguf.h> from ggml/include):
-g++ -std=c++17 -O2 -I/path/to/upscaler-lib/include \
-    -I/path/to/upscaler-lib/ggml/include \
+g++ -std=c++17 -O2 -I/path/to/SR.cpp/include \
+    -I/path/to/SR.cpp/ggml/include \
     cpp_raii.cpp -o cpp_raii \
-    -L/path/to/upscaler-lib/build -lupscaler \
-    -Wl,-rpath,/path/to/upscaler-lib/build
+    -L/path/to/SR.cpp/build -lupscaler \
+    -Wl,-rpath,/path/to/SR.cpp/build
 ```
 
 ---

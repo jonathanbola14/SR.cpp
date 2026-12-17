@@ -68,9 +68,9 @@ That guide is the single source for this list.
 
 ## Quick Links
 
-- [GitHub Repository](https://github.com/jonathan/upscaler-lib)
-- [Issue Tracker](https://github.com/jonathan/upscaler-lib/issues)
-- [Releases](https://github.com/jonathan/upscaler-lib/releases)
+- [GitHub Repository](https://github.com/jonathanbola14/SR.cpp)
+- [Issue Tracker](https://github.com/jonathanbola14/SR.cpp/issues)
+- [Releases](https://github.com/jonathanbola14/SR.cpp/releases)
 - [License (MIT)](../LICENSE)
 
 The current version is defined in [`pyproject.toml`](../pyproject.toml) and

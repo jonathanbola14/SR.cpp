@@ -59,10 +59,10 @@ dev = ["pytest", "black", "mypy", "pytest-cov", "torch>=2.4.1", "gguf>=0.18.0", 
 all = ["fastapi>=0.100", "uvicorn>=0.23", "python-multipart>=0.0.6", "pillow>=9.0", "pybind11>=2.10"]
 
 [project.urls]
-Homepage = "https://github.com/jonathan/upscaler-lib"
-Repository = "https://github.com/jonathan/upscaler-lib"
-Issues = "https://github.com/jonathan/upscaler-lib/issues"
-Documentation = "https://github.com/jonathan/upscaler-lib/blob/main/README.md"
+Homepage = "https://github.com/jonathanbola14/SR.cpp"
+Repository = "https://github.com/jonathanbola14/SR.cpp"
+Issues = "https://github.com/jonathanbola14/SR.cpp/issues"
+Documentation = "https://github.com/jonathanbola14/SR.cpp/blob/main/README.md"
 
 [tool.setuptools.packages.find]
 where = ["bindings/python"]

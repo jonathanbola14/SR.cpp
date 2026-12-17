@@ -205,11 +205,11 @@ int main(int argc, char **argv) {
 ### Standalone Compilation
 ```bash
 # Assuming library installed or built locally
-gcc -std=c11 -O2 -I/path/to/upscaler-lib/include \
-    -I/path/to/upscaler-lib/ggml/include \
+gcc -std=c11 -O2 -I/path/to/SR.cpp/include \
+    -I/path/to/SR.cpp/ggml/include \
     minimal_c.c -o minimal_c \
-    -L/path/to/upscaler-lib/build -lupscaler \
-    -Wl,-rpath,/path/to/upscaler-lib/build
+    -L/path/to/SR.cpp/build -lupscaler \
+    -Wl,-rpath,/path/to/SR.cpp/build
 ```
 
 ---
