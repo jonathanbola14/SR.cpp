@@ -23,6 +23,12 @@ __pycache__/
 dist/
 .wheel/
 
+# Ghost binding: pure-Python ctypes binding (dev-only, not distributed)
+bindings/python/upscaler-ctypes/
+
+# Pybind11 build artifact (generated in the source pybind11/ package dir for editable installs)
+bindings/python/upscaler/_upscaler*.so
+
 # Test and demo outputs (regenerated)
 *.ppm
 test_output_*

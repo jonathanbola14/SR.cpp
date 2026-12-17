@@ -9,7 +9,7 @@
 # apenas torna bindings/python instalável por si só.
 #
 # Nota: o módulo pybind11 (_upscaler*.so) NÃO é compilado pelo pip — ele é
-# pré-compilado pelo CMake (BUILD_PYTHON=ON, ver upscaler/pybind11/CMakeLists.txt
+# pré-compilado pelo CMake (BUILD_PYTHON=ON, ver upscaler/CMakeLists.txt
 # e bindings/python/CMakeLists.txt) e incluído via [tool.setuptools.package-data]
 # quando presente. Sem ele, o pacote instala só a parte ctypes (build padrão).
 #
@@ -83,7 +83,7 @@ Documentation = "https://github.com/jonathan/upscaler-lib/blob/main/README.md"
 # O pacote `upscaler` está diretamente nesta pasta (bindings/python/upscaler).
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["upscaler*"]
+include = ["upscaler"]
 
 [tool.setuptools.package-data]
 "*" = ["*.pyi", "*.so", "*.dylib", "*.dll", "*.pyd"]
