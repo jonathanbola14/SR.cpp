@@ -84,8 +84,7 @@ bindings/python/
 - Targets: `upscaler_static`, `upscaler_shared`; alias `upscaler::upscaler` → **static**.
   ctypes needs `upscaler_shared` (`build/libupscaler.so`).
 - **Graphify**: `graphify-out/graph.json` (gitignored) answers structural questions first
-  (defs/callers/chain), but `opencode.json` points at a stale path
-  (`/home/jonathan/Documentos/Projetos/upscaler-lib/...`); the real file is
+  (defs/callers/chain); `opencode.json` configures the graphify MCP server at
   `/home/jonathan/Documentos/Projetos/SR.cpp/graphify-out/graph.json`. Trust checked source
   over a stale graph.
 - **Model arch is detected only from GGUF metadata** (`general.architecture`); tensor-name
