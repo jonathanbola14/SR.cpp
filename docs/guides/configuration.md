@@ -14,7 +14,7 @@ import upscaler
 with upscaler.Context() as ctx:
     # Automatically selects best available backend
     ctx.load_model("model.gguf", backend=upscaler.BackendType.AUTO)
-    print(f"Selected backend: {ctx.get_backend_name()}")
+    print(f"Selected backend: {ctx.backend_name}")  # pybind11: ctx.get_backend_name()
 ```
 
 ```c
@@ -60,19 +60,19 @@ upscaler_init_from_file("model.gguf", UPSCALER_BACKEND_CPU, -1);
 import upscaler
 
 # List all Vulkan devices
-devices = upscaler.Context.enumerate_devices(upscaler.BackendType.VULKAN)
+devices = upscaler.enumerate_devices(upscaler.BackendType.VULKAN)
 for dev in devices:
     print(f"Device {dev['device_id']}: {dev['name']}")
     print(f"  Memory: {dev['memory_free']}/{dev['memory_total']} bytes free")
     print(f"  Backend: {dev['backend_name']}")
 
 # List CUDA devices
-cuda_devices = upscaler.Context.enumerate_devices(upscaler.BackendType.CUDA)
+cuda_devices = upscaler.enumerate_devices(upscaler.BackendType.CUDA)
 for dev in cuda_devices:
     print(f"CUDA Device {dev['device_id']}: {dev['name']}")
 
 # Get default device for a backend
-default_vulkan = upscaler.Context.get_default_device(upscaler.BackendType.VULKAN)
+default_vulkan = upscaler.get_default_device(upscaler.BackendType.VULKAN)
 print(f"Default Vulkan device: {default_vulkan}")
 ```
 
@@ -146,7 +146,7 @@ upscaler.set_log_level(3)  # Info level
 upscaler.set_log_level(4)  # Debug level (verbose)
 
 # Or via Context
-upscaler.Context.set_log_level(3)
+upscaler.set_log_level(3)
 ```
 
 ```c
@@ -176,7 +176,7 @@ upscaler_set_log_level(4);  // Debug
 | `UPSCALER_PROFILE` | unset (off) | `=1`: per-call `build/galloc/weight_upload/input_upload/compute/output_download/stitch` timings (in the tiled path `compute_ms` = submit time + event wait in wait/download) |
 | `UPSCALER_DAT_DEBUG` | unset (off) | `=1`: DAT tensor dumps |
 | `UPSCALER_PIPELINE_DEPTH` | auto, else 2 | Async pipeline slots, clamped to 1..4 (explicit option > env > auto > 2) |
-| `UPSCALER_SKIP_FINITE_CHECK` | unset (on) | `=1`: skip the per-tile non-finite scan + fresh-graph retry when stitching |
+| `UPSCALER_SKIP_FINITE_CHECK` | unset (check on; `=1` skips) | `=1`: skip the per-tile non-finite scan + fresh-graph retry when stitching |
 | `UPSCALER_FEATHER` | unset (on) | `=0`: disable overlap feathering; legacy hard midpoint crop |
 | `UPSCALER_TILING_PERF_PROBE` | unset (off) | `=1` (opt-in): time candidate tiles in `suggest_tiling` and pick by throughput |
 | `UPSCALER_TILING_DEBUG` | unset (off) | `=1`: `[perf-probe]` and tiling debug lines |
@@ -187,7 +187,23 @@ upscaler_set_log_level(4);  // Debug
 | `UPSCALER_VULKAN_FP16` | unset (off) | `=1`: opt in to FP16 on the Vulkan backend (`src/device/backend_manager.cpp`) |
 | `UPSCALER_BINDING` | `ctypes` | Python binding selection: `ctypes` (default, when `upscaler-ctypes/` is present) or `pybind11` |
 | `UPSCALER_LOG_LEVEL` | unset | Override log level (0-4) in the Python bindings |
+| `UPSCALER_CONFIG` | unset | TOML config file for the Python config loader: searched after an explicit path and before `$XDG_CONFIG_HOME/upscaler/config.toml` (or `~/.config/upscaler/config.toml`) and `./upscaler.toml` |
+| `UPSCALER_BACKEND` | unset (AUTO) | Preferred backend in the config: numeric `BackendType` (ctypes also accepts the enum name) |
+| `UPSCALER_DEVICE_ID` | -1 (auto) | Device index in the config |
+| `UPSCALER_SCALE_MODE` | BICUBIC | Scale mode in the config: numeric `ScaleMode` (ctypes also accepts the name) |
+| `UPSCALER_INPUT_DTYPE` | FLOAT32 | Input data type in the config: numeric `DataType` (ctypes also accepts the name) |
+| `UPSCALER_OUTPUT_DTYPE` | FLOAT32 | Output data type in the config: numeric `DataType` (ctypes also accepts the name) |
+| `UPSCALER_TILE_WIDTH` | 512 | Tile width in the tiling config |
+| `UPSCALER_TILE_HEIGHT` | 512 | Tile height in the tiling config |
+| `UPSCALER_TILE_OVERLAP` | 32 | Tile overlap in the tiling config |
+| `UPSCALER_MODEL_DIR` | unset | Default model directory in the config |
 | `VK_ICD_FILENAMES` | — | Vulkan ICD manifest (Linux) |
+
+`UPSCALER_CONFIG`, `UPSCALER_BACKEND`, `UPSCALER_DEVICE_ID`, `UPSCALER_SCALE_MODE`,
+`UPSCALER_INPUT_DTYPE`, `UPSCALER_OUTPUT_DTYPE`, `UPSCALER_TILE_WIDTH/HEIGHT/OVERLAP` and
+`UPSCALER_MODEL_DIR` feed the optional Python config system
+(`bindings/python/upscaler/src/config.cpp`, `upscaler-ctypes/config.py`; precedence
+env > file > defaults) rather than the C library directly.
 
 There is no `UPSCALER_DEFAULT_BACKEND` variable — AUTO priority is fixed in
 `src/device/backend_manager.cpp` (CUDA → Vulkan → Metal → OpenCL → SYCL → CPU).
@@ -213,11 +229,14 @@ with upscaler.Context() as ctx:
     )
     
     # Get runtime info
-    print(f"Backend: {ctx.get_backend_name()}")
-    print(f"Device ID: {ctx.get_device_id()}")
-    print(f"Scale: {ctx.get_scale_factor()}x")
-    print(f"Input channels: {ctx.get_input_channels()}")
-    print(f"Output channels: {ctx.get_output_channels()}")
+    # ctypes binding (default): introspection attributes are properties
+    print(f"Backend: {ctx.backend_name}")
+    print(f"Device ID: {ctx.device_id}")
+    print(f"Scale: {ctx.scale_factor}x")
+    print(f"Input channels: {ctx.input_channels}")
+    print(f"Output channels: {ctx.output_channels}")
+    # pybind11 binding: use get_backend_name(), get_device_id(), get_scale_factor(),
+    # get_input_channels(), get_output_channels() instead.
 ```
 
 ### C

@@ -7,9 +7,9 @@
 | Component | Minimum Version | Recommended |
 |-----------|----------------|-------------|
 | C++ Compiler | C++17 (GCC 7+, Clang 5+, MSVC 19.1+) | GCC 11+, Clang 13+ |
-| CMake | 3.14+ | 3.20+ |
+| CMake | 3.19+ (3.14+ only with `-DUPSCALER_VULKAN=OFF`) | 3.20+ |
 | Python | 3.8+ (for bindings) | 3.10+ |
-| Vulkan SDK | 1.2+ (for Vulkan backend) | 1.3+ |
+| Vulkan SDK | Vulkan 1.3 support (no minimum version declared by the build) | 1.3+ |
 | CUDA Toolkit | 11.0+ (for CUDA backend) | 12.0+ |
 | Xcode | 12+ (for Metal backend on macOS) | Latest |
 
@@ -46,7 +46,7 @@ brew install cmake vulkan-sdk python pybind11
 #### Windows
 ```powershell
 # Using vcpkg
-vcpkg install vulkan:xx64-windows pybind11:xx64-windows
+vcpkg install vulkan:x64-windows pybind11:x64-windows
 
 # Or using Chocolatey
 choco install cmake vulkansdk python
@@ -222,7 +222,7 @@ FROM ubuntu:22.04
 RUN apt-get update && apt-get install -y \
     build-essential cmake pkg-config \
     libvulkan-dev vulkan-tools \
-    python3-dev python3-pip \
+    python3-dev python3-pip pybind11-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

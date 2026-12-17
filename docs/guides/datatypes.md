@@ -31,26 +31,28 @@ img_float16 = np.random.rand(256, 256, 3).astype(np.float16)
 with upscaler.Context() as ctx:
     ctx.load_model("model.gguf")
     
-    # Input: uint8 [0, 255] -> auto converts to float32 [0, 1]
-    out1 = ctx.upscale(img_uint8, input_dtype=upscaler.DataType.UINT8)
-    
+    # Input: uint8 [0, 255] -> divided by 255, giving float32 [0, 1]
+    out1 = ctx.upscale_with_options(img_uint8, input_dtype=upscaler.DataType.UINT8)
+
     # Input: float32 [0, 1] -> no conversion needed
-    out2 = ctx.upscale(img_float32, input_dtype=upscaler.DataType.FLOAT32)
-    
-    # Input: float16 [0, 1] -> auto converts to float32
-    out3 = ctx.upscale(img_float16, input_dtype=upscaler.DataType.FLOAT16)
-    
+    out2 = ctx.upscale(img_float32)
+
+    # Input: float16 [0, 1] -> converted to float32
+    out3 = ctx.upscale_with_options(img_float16, input_dtype=upscaler.DataType.FLOAT16)
+
     # Output defaults to float32
     print(out1.dtype)  # float32
     print(out2.dtype)  # float32
     print(out3.dtype)  # float32
 ```
 
+`upscale()` has no dtype argument: it only casts the array to float32 (no range change), so a uint8 image reaches the model as float32 [0, 255]. The `/255` input conversion shown in the table below only happens through `upscale_with_options(input_dtype=DataType.UINT8)` (`convert.cpp`).
+
 ---
 
 ## Explicit Data Type Control
 
-### Python - ProcessOptions
+### Python - `upscale_with_options`
 
 ```python
 import upscaler
@@ -58,17 +60,23 @@ import numpy as np
 
 img = np.random.randint(0, 255, (512, 512, 3), dtype=np.uint8)
 
-options = upscaler.ProcessOptions(
-    input_dtype=upscaler.DataType.UINT8,    # Input is uint8
-    output_dtype=upscaler.DataType.UINT8,   # Output as uint8
-    scale_mode=upscaler.ScaleMode.BICUBIC
-)
-
 with upscaler.Context() as ctx:
     ctx.load_model("model.gguf")
-    output = ctx.upscale_with_options(img, options=options)
+    output = ctx.upscale_with_options(
+        img,
+        input_dtype=upscaler.DataType.UINT8,    # Input is uint8
+        output_dtype=upscaler.DataType.UINT8,   # Output as uint8
+        scale_mode=upscaler.ScaleMode.BICUBIC,
+    )
     print(output.dtype)  # uint8
-    print(output.max())  # 255
+    print(output.max())  # <= 255 (uint8 output is clamped)
+```
+
+`upscaler.ProcessOptions` mirrors the C struct but is **not** a parameter of `upscale_with_options`. The pybind11 version is default-constructible only (`py::init<>()`, `structs.cpp`) and lacks `out_H`/`out_W`/`progress_user_data`; the ctypes `Structure` (`structs.py`) takes fields positionally. If you build one, assign fields after construction:
+
+```python
+options = upscaler.ProcessOptions()
+options.input_dtype = upscaler.DataType.UINT8
 ```
 
 ### C API
@@ -96,7 +104,12 @@ options.input_dtype = UPSCALER_DTYPE_UINT8;
 options.output_dtype = UPSCALER_DTYPE_UINT8;
 
 std::vector<uint8_t> input = ...;
-std::vector<uint8_t> output;
+// process_with_options does not resize `output` (include/upscaler.h) - size it
+// yourself for the upscaled frame:
+const int out_H = H * ctx.get_scale_factor();
+const int out_W = W * ctx.get_scale_factor();
+std::vector<uint8_t> output(
+    static_cast<size_t>(N) * out_H * out_W * ctx.get_output_channels());
 
 // The C++ wrapper takes const upscaler_process_options& (include/upscaler.h):
 ctx.process_with_options(input.data(), N, H, W, C, output.data(), options.to_c_options());
@@ -207,12 +220,7 @@ for i, out in enumerate(output_batch):
 
 ### Conversion Overhead
 
-| Conversion | Overhead | Notes |
-|------------|----------|-------|
-| uint8 → float32 | ~1-2 ms/MP | Fast, SIMD optimized |
-| float16 → float32 | ~0.5 ms/MP | Very fast |
-| float32 → uint8 | ~1-2 ms/MP | Includes clamping |
-| float32 → float16 | ~0.5 ms/MP | Very fast |
+Each conversion is a single pass over the frame (`upscaler_convert_input_to_float32` / `upscaler_convert_output_from_float32`, `convert.cpp`), so its cost grows linearly with pixel count. No reference timings are published in this guide; measure them on your hardware with the benchmark below.
 
 ### Benchmark Example
 
@@ -234,27 +242,19 @@ with upscaler.Context() as ctx:
         ("float16→float16", img_f16, upscaler.DataType.FLOAT16, upscaler.DataType.FLOAT16),
         ("uint8→float32", img_uint8, upscaler.DataType.UINT8, upscaler.DataType.FLOAT32),
     ]:
-        opts = upscaler.ProcessOptions(input_dtype=in_dtype, output_dtype=out_dtype)
-        
         # Warmup
-        ctx.upscale_with_options(img, options=opts)
-        
+        ctx.upscale_with_options(img, input_dtype=in_dtype, output_dtype=out_dtype)
+
         # Benchmark
         start = time.perf_counter()
         for _ in range(10):
-            ctx.upscale_with_options(img, options=opts)
+            ctx.upscale_with_options(img, input_dtype=in_dtype, output_dtype=out_dtype)
         elapsed = (time.perf_counter() - start) / 10 * 1000
-        
+
         print(f"{name}: {elapsed:.1f} ms")
 ```
 
-Typical output:
-```
-float32→float32: 45.2 ms
-uint8→uint8: 47.8 ms
-float16→float16: 46.1 ms
-uint8→float32: 46.5 ms
-```
+Timings depend on the model, backend, device and image size.
 
 ---
 
@@ -263,19 +263,21 @@ uint8→float32: 46.5 ms
 ### 1. Assuming Input Range
 
 ```python
-# WRONG: Image already in [0, 1] but treated as uint8
+# WRONG: Image already in [0, 1] but declared as uint8
 img = np.array(Image.open("x.png")).astype(np.float32) / 255.0  # [0, 1]
-out = ctx.upscale(img, input_dtype=upscaler.DataType.UINT8)  # WRONG!
-# Result: All zeros (divided by 255 again)
+out = ctx.upscale_with_options(img, input_dtype=upscaler.DataType.UINT8)  # WRONG!
 
-# CORRECT
-out = ctx.upscale(img, input_dtype=upscaler.DataType.FLOAT32)
+# CORRECT: let the binding see the real dtype
+out = ctx.upscale(img)  # or upscale_with_options(img, input_dtype=upscaler.DataType.FLOAT32)
 ```
+
+Declaring the wrong `input_dtype` does not fail loudly: the bindings cast the array to the declared type first (`context_upscale.py`, `context.cpp`) and the library then rescales it (`convert.cpp`). With float [0, 1] data declared as uint8, the pybind11 binding truncates to 0/1 (`astype`) and the output is near black, while the ctypes binding rescales to [0, 255] first, so it round-trips lossily instead of failing.
 
 ### 2. Forgetting Output Clamping
 
 ```python
-# Output is ALWAYS clamped, but if you manipulate before save:
+# float32/float16 output is NOT clamped (only uint8 output is), so clamp
+# yourself after any manual manipulation:
 output = ctx.upscale(img)  # float32 (unclamped)
 
 # Manual manipulation

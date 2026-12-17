@@ -42,7 +42,7 @@ High-level design and component architecture of upscaler-lib.
 
 ## Core Components
 
-### 1. Context Management (`core/context.cpp`)
+### 1. Context Management (`core/context_init.cpp`, `core/context_lifecycle.cpp`)
 
 Manages upscaler lifecycle:
 - Model loading and validation
@@ -50,21 +50,30 @@ Manages upscaler lifecycle:
 - Resource cleanup (RAII)
 - Thread safety
 
-**Key responsibilities:**
+**Key responsibilities (fields from `src/upscaler_internal.h`, summarized):**
 ```cpp
-// Context holds:
 struct upscaler_context {
-    Backend* backend;           // Active compute backend
-    Model* model;               // Loaded model
-    Graph* graph;               // Compiled compute graph
-    TensorAllocator* allocator; // Memory allocator
+    struct gguf_context *gguf_ctx;     // GGUF metadata + tensors
+    struct ggml_context *model_ctx;    // Holds the model weights
+    struct ggml_context *compute_ctx;  // Compute graph context (reused)
+    struct ggml_cgraph  *graph;        // Built compute graph
+    struct ggml_tensor  *input_tensor;
+    struct ggml_tensor  *output_tensor;
+    ggml_backend_t       backend;      // Active ggml compute backend
+    ggml_gallocr_t       allocr;       // Graph memory allocator
+
+    upscaler_model_type  model_type;
+    int scale_factor, input_channels, output_channels;
+    bool initialized;
     upscaler_backend_type backend_type;
     int device_id;
-    // ... config options
+
+    // Async state, cached graph state, shared weight arena,
+    // tile-graph / tile-memory caches, scratch buffers, model metadata ...
 };
 ```
 
-### 2. Model System (`core/model.cpp`)
+### 2. Model System (`core/model_info.cpp` + `core/context_init.cpp`)
 
 Handles GGUF model loading:
 - File/memory buffer parsing
@@ -72,10 +81,14 @@ Handles GGUF model loading:
 - Tensor loading and quantization detection
 - Architecture-specific graph builder selection
 
-**Model loading flow:**
+**Model loading flow** (`upscaler_init_from_file` / `upscaler_init_from_buffer`):
 ```
-File/Buffer → GGUF Parser → Metadata Validation 
-    → Tensor Loading → Architecture Detection → Graph Builder Selection
+GGUF file/buffer → gguf_init_from_file / gguf_init_from_buffer (tensors → model_ctx)
+    → upscaler_detect_model_type()             (general.architecture)
+    → upscaler_get_scale_factor_from_model() + input/output channels
+    → upscaler_extract_model_metadata()
+    → upscaler_init_backend()                  (backend type + device id)
+    → upscaler_build_model_graph()             (architecture builder; interpolation fallback)
 ```
 
 ### 3. Graph Building (`processing/graph/graph_dispatch.cpp` + `processing/graph/archs/`)
@@ -83,21 +96,25 @@ File/Buffer → GGUF Parser → Metadata Validation
 Translates model to GGML compute graph:
 - Architecture-specific graph builders
 - Input/output tensor setup
-- Pre/post-processing nodes (resize, type conversion)
-- Graph optimization
+- Resize when the architecture needs it (`ggml_interpolate` in the builders and
+  in the dispatch fallback)
+- Pixel shuffle and global input residual (applied after the builder)
 
-**Supported architectures:**
-- Real-ESRGAN: RRDB blocks with upsampling
-- ESRGAN: RRDB + pixel shuffle
-- Waifu2x: ResNet-style with upsampling
-- SwinIR: Transformer blocks + upsampling
-- Custom: Generic sequential layers
+Dtype conversion and output post-processing are not graph nodes: they run on
+the host in `src/processing/pipeline/convert.cpp` (`upscaler_convert_input_to_float32`,
+`upscaler_convert_output_from_float32`, `upscaler_store_model_output`).
+
+**Supported architectures:** 13 model families plus `CUSTOM`, each with its own
+builder under `archs/`. The full list of GGUF `general.architecture` identifiers
+and documented scales lives in [models.md](../guides/models.md) (not duplicated here).
 
 ### 4. Processor (`processing/pipeline/process_api.cpp`)
 
 Executes compute graph:
 - Synchronous execution
-- Asynchronous execution with futures
+- Asynchronous execution: `upscaler_process_async()`,
+  `upscaler_process_async_with_options()`, `upscaler_wait()`, `upscaler_cancel()`
+  (`include/upscaler.h`)
 - Tiled processing for large images
 - Progress callback integration
 - Memory buffer management
@@ -122,16 +139,8 @@ public `upscaler_backend_type` to a ggml backend name and initializes it).
 Device enumeration lives in `src/device/device_manager.cpp`. Full detail:
 [backends.md](backends.md).
 
-| `upscaler_backend_type` | ggml backend | Implementation (vendored) |
-|-------------------------|--------------|---------------------------|
-| `UPSCALER_BACKEND_CPU` | `CPU` | `ggml/src/ggml-cpu/` |
-| `UPSCALER_BACKEND_CUDA` | `CUDA` | `ggml/src/ggml-cuda/` |
-| `UPSCALER_BACKEND_VULKAN` | `Vulkan` | `ggml/src/ggml-vulkan/` |
-| `UPSCALER_BACKEND_METAL` | `Metal` | `ggml/src/ggml-metal/` |
-| `UPSCALER_BACKEND_OPENCL` | `OpenCL` | `ggml/src/ggml-opencl/` |
-| `UPSCALER_BACKEND_SYCL` | `SYCL` | `ggml/src/ggml-sycl/` |
-
-`UPSCALER_BACKEND_AUTO` tries CUDA → Vulkan → Metal → OpenCL → SYCL → CPU.
+The `upscaler_backend_type` → ggml backend mapping and the `AUTO` selection
+order are documented in [backends.md](backends.md).
 
 ---
 
@@ -148,23 +157,30 @@ upscaler-lib uses **GGML** as its compute engine:
 
 ### GGML Usage Flow
 ```
-1. Load GGUF → ggml_context + tensors
-2. Build graph → ggml_build_forward()
-3. Allocate tensors → ggml_graph_alloc()
-4. Execute → ggml_graph_compute() / backend-specific
-5. Read output → tensor data
+1. Load GGUF → ggml_context (model_ctx) + tensors
+2. Build graph → ggml_build_forward_expand()
+3. Allocate tensors → ggml_gallocr_alloc_graph() (ggml_gallocr_t)
+4. Upload input → ggml_backend_tensor_set()
+5. Execute → ggml_backend_graph_compute_async() (wait on the backend event)
+6. Read output → ggml_backend_tensor_get()
 ```
 
 ### GGML Backend Selection
-```cpp
-// In backend init:
-ggml_backend_t backend = ggml_backend_vulkan_init(device_id);
-// or ggml_backend_cuda_init(device_id);
-// or ggml_backend_metal_init();
-// or ggml_backend_cpu_init();
+Backends are ggml devices; `src/device/backend_manager.cpp` selects one by
+name and initializes it. ggml device names carry an index (`"Vulkan0"`,
+`"CPU0"`) while `ggml_backend_init_by_name()` needs an exact match, so the
+code prefix-matches the first device of the requested type:
 
-// Set as default for graph compute
-ggml_backend_set_default(backend);
+```cpp
+// backend_manager.cpp
+static ggml_backend_t upscaler_init_backend_by_prefix(const char *name) {
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (strncmp(ggml_backend_dev_name(dev), name, strlen(name)) == 0)
+            return ggml_backend_dev_init(dev, NULL);
+    }
+    return ggml_backend_init_by_name(name, NULL);
+}
 ```
 
 ---
@@ -172,14 +188,11 @@ ggml_backend_set_default(backend);
 ## Memory Management
 
 ### Tensor Allocator
-```cpp
-class TensorAllocator {
-public:
-    virtual Tensor* allocate(const TensorDesc& desc) = 0;
-    virtual void deallocate(Tensor* tensor) = 0;
-    virtual void reset() = 0;  // For reuse between runs
-};
-```
+
+There is no `TensorAllocator` class: graph memory is managed by ggml's
+gallocr. `ctx->allocr` is a `ggml_gallocr_t` (`src/upscaler_internal.h`),
+created lazily from the backend's default buffer type and reused across
+runs (`ggml_gallocr_alloc_graph`, `src/processing/pipeline/process_api.cpp`).
 
 ### Memory Pools
 - **Per-backend pools**: Reuse allocations across runs
@@ -264,7 +277,7 @@ Large Input Image
         │
         ▼
 ┌───────────────────┐
-│ Blend & Stitch    │  (weighted average in overlap)
+│ Feathered Stitch  │  (raised-cosine blend in overlap)
 └───────────────────┘
         │
         ▼
@@ -281,12 +294,14 @@ Large Output Image
 
 ### Backend
 - **Vulkan/CUDA/Metal**: Command buffers submitted to GPU queue
-- **CPU**: OpenMP parallel execution
-- **Async**: Dedicated worker thread per context
+- **CPU**: ggml-cpu thread pool (OpenMP when ggml is built with `GGML_OPENMP`)
+- **Async**: the tiled pipeline submits through slots on the calling thread with
+  `ggml_backend_graph_compute_async()` and waits on the backend event
+  (`src/processing/pipeline/async_pipeline.cpp`)
 
 ### Python GIL
 - **pybind11**: Releases GIL during compute
-- **ctypes**: Holds GIL (slower for async)
+- **ctypes**: `ctypes.CDLL` releases the GIL during the native call (`_loader.py`)
 
 ---
 
@@ -295,15 +310,15 @@ Large Output Image
 ### CMake Structure
 ```
 CMakeLists.txt (root)
-├── add_subdirectory(ggml)
-└── add_subdirectory(upscaler)
+├── add_subdirectory(ggml)              # vendored ggml; backend options set before
+├── add_subdirectory(examples)          # BUILD_EXAMPLES (default ON)
+├── add_subdirectory(tests/cpp)         # BUILD_TESTS
+├── add_subdirectory(bindings/python)   # BUILD_PYTHON (pybind11 found)
+└── add_subdirectory(web)               # BUILD_WEB (web/ exists)
 
-upscaler/CMakeLists.txt
-├── Library targets: upscaler_static, upscaler_shared
-├── Backend selection: UPSCALER_VULKAN, UPSCALER_CUDA, etc.
-├── Python bindings: BUILD_PYTHON
-├── Examples: BUILD_EXAMPLES
-└── Tests: BUILD_TESTS
+Library targets (upscaler_static, upscaler_shared), backend selection
+(UPSCALER_VULKAN, UPSCALER_CUDA, ...) and install rules live in the
+root CMakeLists.txt.
 ```
 
 ### Targets
@@ -311,11 +326,12 @@ upscaler/CMakeLists.txt
 |--------|------|-------------|
 | `upscaler_static` | Static lib | Core library |
 | `upscaler_shared` | Shared lib | Core library (for Python) |
-| `upscaler::upscaler` | Alias | CMake interface target |
+| `upscaler::upscaler` | Alias | Alias of `upscaler_static` |
 | `_upscaler` | Module | Python extension (package `upscaler`, `bindings/python/`) |
 | `test_api` | Executable | C++ tests |
 | `upscaler-minimal` | Executable | C example |
 | `create_test_model` | Executable | Model generator |
+| `create_test_image` | Executable | Test image generator |
 
 ---
 
@@ -337,6 +353,6 @@ upscaler/CMakeLists.txt
 1. **Backend Agnostic**: Core logic independent of GPU API
 2. **Zero-Copy Where Possible**: Direct tensor memory access
 3. **RAII**: Automatic resource management
-3. **Fail Fast**: Validate early, clear error messages
-4. **Minimal Dependencies**: Only GGML + system libraries
-5. **C API First**: Stable ABI, language bindings on top
+4. **Fail Fast**: Validate early, clear error messages
+5. **Minimal Dependencies**: Only GGML + system libraries
+6. **C API First**: Stable ABI, language bindings on top

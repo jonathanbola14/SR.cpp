@@ -98,6 +98,7 @@ pre-commit install
 ```bash
 mkdir -p build-debug && cd build-debug
 cmake .. -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DBUILD_EXAMPLES=ON \
     -DBUILD_TESTS=ON \
     -DBUILD_PYTHON=ON \
@@ -148,10 +149,10 @@ cd build-debug
 
 # Run with CTest (shows output on failure)
 ctest --output-on-failure
-
-# Run specific test
-./tests/cpp/test_api --gtest_filter=test_null_context
 ```
+
+`test_api` is a plain `main()` (no GoogleTest), so there is no `--gtest_filter`;
+run the binary whole or filter through CTest.
 
 ### Python Tests
 ```bash
@@ -183,10 +184,10 @@ python3 -m pytest tests/python/test_upscaler.py -v
 ### C++ Style (LLVM, 4 spaces)
 ```bash
 # Format all C++ files
-clang-format -i include/*.h src/**/*.cpp examples/*.cpp tests/cpp/*.cpp
+clang-format -i include/*.h $(find src -name '*.cpp') examples/*.cpp tests/cpp/*.cpp
 
 # Check only (CI)
-clang-format --dry-run --Werror include/*.h src/**/*.cpp
+clang-format --dry-run --Werror include/*.h $(find src -name '*.cpp')
 
 # Configure: .clang-format (already in repo)
 ```
@@ -201,14 +202,14 @@ isort bindings/python/upscaler/
 black --check bindings/python/upscaler/
 isort --check-only bindings/python/upscaler/
 
-# Type checking
-mypy bindings/python/upscaler/
+# Type checking (--follow-imports=skip avoids aborting on PyQt6 stubs in ~/.local)
+mypy --follow-imports=skip bindings/python/upscaler/
 ```
 
 ### Linting
 ```bash
-# C++
-clang-tidy src/**/*.cpp -p build-debug/
+# C++ (-p needs compile_commands.json, exported by the Debug configure above)
+clang-tidy $(find src -name '*.cpp') -p build-debug/
 
 # Python
 flake8 bindings/python/upscaler/
@@ -228,7 +229,8 @@ upscaler-lib/
 │   ├── processing/             # pipeline/ (execution) + graph/ (building, archs/)
 │   └── device/                 # Backend selection, device enumeration
 ├── bindings/python/
-│   └── upscaler/               # Python package: ctypes (upscaler-ctypes/), pybind11/
+│   ├── upscaler/               # Python package: pybind11 binding (_upscaler) + parity helpers
+│   └── upscaler-ctypes/        # Dev-only ctypes binding (gitignored, loaded as upscaler.ctypes)
 ├── examples/                   # C++ examples (+ python/ manual demo)
 ├── tests/                      # cpp/ (test_api) and python/ (pytest suites)
 ├── ggml/                       # Vendored ggml (see AGENTS.md)
@@ -240,105 +242,126 @@ upscaler-lib/
 
 ## Adding a New Backend
 
-### 1. Create Backend Directory
-```bash
-mkdir -p src/device/newbackend
-```
+There is no per-backend directory under `src/device/` (it holds only
+`backend_manager.cpp` and `device_manager.cpp`). Compute backends come from the
+vendored `ggml/` tree; upscaler only selects and configures them.
 
-### 2. Implement Required Interface
-
-**src/device/newbackend/backend.cpp**
-```cpp
-#include "upscaler_internal.h"
-#include "backend.h"
-
-namespace upscaler::device {
-
-struct NewBackend : Backend {
-    bool init(int device_id) override;
-    void shutdown() override;
-    bool build_graph(const Model& model) override;
-    bool execute(const Tensor& input, Tensor& output) override;
-    bool execute_async(const Tensor& input, Tensor& output) override;
-    void wait() override;
-    void cancel() override;
-    DeviceInfo get_device_info(int device_id) override;
-    std::vector<DeviceInfo> enumerate_devices() override;
-};
-
-} // namespace upscaler::device
-```
-
-### 3. Register Backend
-
-**src/device/backend_registry.cpp**
-```cpp
-#include "newbackend/backend.cpp"
-
-namespace upscaler::device {
-    REGISTER_BACKEND(UPSCALER_BACKEND_NEWBACKEND, NewBackend);
-}
-```
-
-### 4. Update CMake
-```cmake
-# src/device/CMakeLists.txt
-if(UPSCALER_NEWBACKEND)
-    add_subdirectory(newbackend)
-    target_link_libraries(upscaler_core PRIVATE upscaler_newbackend)
-endif()
-```
-
-### 5. Add CMake Option
+### 1. Enable the Backend in ggml
+Root `CMakeLists.txt` maps each `UPSCALER_*` option onto the matching `GGML_*`
+cache variable **before** `add_subdirectory(ggml)`:
 ```cmake
 # Root CMakeLists.txt
 option(UPSCALER_NEWBACKEND "Enable NewBackend support" OFF)
+if(UPSCALER_NEWBACKEND)
+    set(GGML_NEWBACKEND ON CACHE BOOL "ggml: use NewBackend" FORCE)
+else()
+    set(GGML_NEWBACKEND OFF CACHE BOOL "ggml: use NewBackend" FORCE)
+endif()
 ```
+Keep this ordering: ggml reads these options when it is added.
+
+### 2. Add the Backend Type
+```c
+// include/upscaler.h
+typedef enum {
+    // ... existing ...
+    UPSCALER_BACKEND_NEWBACKEND = 7,
+} upscaler_backend_type;
+```
+
+### 3. Wire It in backend_manager.cpp
+```cpp
+// src/device/backend_manager.cpp
+// upscaler_backend_type_to_ggml(): map to a ggml device type
+case UPSCALER_BACKEND_NEWBACKEND:
+    return GGML_BACKEND_DEVICE_TYPE_GPU;
+// backend-name switch used by upscaler_init_backend():
+case UPSCALER_BACKEND_NEWBACKEND:
+    backend_name = "NewBackend";
+    break;
+```
+Device enumeration and init go through `ggml_backend_load_all()` in
+`upscaler_load_backends()` and `ggml_backend_dev_init()`; no new CMake target is
+needed. The library targets remain `upscaler_static` / `upscaler_shared` (alias
+`upscaler::upscaler` → static).
 
 ---
 
 ## Adding a New Model Architecture
+
+The authoritative checklist lives in `AGENTS.md` ("Adding a new architecture").
+The walkthrough below follows it with the real file paths.
 
 ### 1. Add Model Type Enum
 ```c
 // include/upscaler.h
 typedef enum {
     // ... existing ...
-    UPSCALER_MODEL_NEWARCH = 5,
+    UPSCALER_MODEL_NEWARCH = 14, // New architecture
+    UPSCALER_MODEL_CUSTOM = 100,
 } upscaler_model_type;
 ```
+Append before `UPSCALER_MODEL_CUSTOM = 100` and pick an unused value (never reuse
+an existing one).
 
 ### 2. Update Model Detection
 ```cpp
-// src/core/model.cpp
-upscaler_model_type detect_model_type(const gguf_context* ctx) {
-    const char* arch = gguf_get_string(ctx, "general.architecture");
-    if (strcmp(arch, "newarch") == 0) return UPSCALER_MODEL_NEWARCH;
+// src/core/model_info.cpp
+upscaler_model_type upscaler_detect_model_type(struct gguf_context *gguf_ctx) {
+    // ...
+    const char *arch = gguf_get_val_str(gguf_ctx, arch_key);
+    if (strcmp(arch, "newarch") == 0)
+        return UPSCALER_MODEL_NEWARCH;
     // ... existing ...
 }
 ```
+Architecture is detected only from GGUF metadata (`general.architecture`); there
+is no tensor-name inference.
 
 ### 3. Add Graph Builder
 ```cpp
-// src/processing/graph_builder_newarch.cpp
-namespace upscaler::processing {
-    Graph build_newarch_graph(const Model& model) {
-        // Build GGML compute graph for new architecture
-    }
+// src/processing/graph/archs/graph_newarch.cpp
+struct ggml_cgraph *build_newarch_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *ctx,
+    struct ggml_tensor *input, int out_H, int out_W) {
+    // Build the GGML compute graph for the new architecture
 }
+```
+Declare it in `src/processing/graph/graph_builders.h` and add the source file to
+`GRAPH_ARCHS` in the root `CMakeLists.txt`.
+
+### 4. Register in Both Dispatch Switches
+```cpp
+// src/processing/graph/graph_dispatch.cpp
+// upscaler_build_model_graph(): accept the type
+case UPSCALER_MODEL_NEWARCH:
+    return true;
+// upscaler_build_model_graph_runtime(): build it
+case UPSCALER_MODEL_NEWARCH:
+    graph = build_newarch_graph_runtime(uctx, compute_ctx, input_tensor, out_H, out_W);
+    break;
+```
+Missing either switch silently yields `GRAPH_BUILD_FAILED`.
+
+### 5. Update Name and Info Switches
+```cpp
+// src/core/common_utils.cpp
+// upscaler_model_type_name() and upscaler_print_info(): both switches
 ```
 
-### 4. Register in Graph Factory
-```cpp
-// src/processing/graph_factory.cpp
-Graph build_graph(const Model& model) {
-    switch (model.type) {
-        case UPSCALER_MODEL_NEWARCH:
-            return build_newarch_graph(model);
-        // ... existing ...
-    }
-}
-```
+### 6. Mirror the Enum in Python
+- `bindings/python/upscaler-ctypes/enums.py` (`ModelType` + `ModelTypeLiteral`)
+- `bindings/python/upscaler/include/enums.hpp` and `bindings/python/upscaler/src/enums.cpp`
+- Both stubs: `bindings/python/upscaler/_upscaler.pyi` and `_upscaler_pybind.pyi`
+  (type checking breaks without them)
+
+### 7. Converter and Docs
+Add the architecture to `ARCHITECTURE_MAP` in `scripts/convert_model.py` and to the
+supported-arch table in `docs/guides/models.md`.
+
+### 8. Test
+Guard the test with `pytest.skip` when the GGUF is absent (see the
+`realplksr_model_path` fixture in `tests/python/test_upscaler.py`).
 
 ---
 
@@ -350,7 +373,7 @@ Graph build_graph(const Model& model) {
 cd build-debug
 
 # Debug C++ example
-gdb --args ./build/examples/upscaler-minimal model.gguf input.ppm
+gdb --args ./examples/upscaler-minimal model.gguf input.ppm
 
 # Debug Python (attach)
 python3 -c "import upscaler; upscaler.Context()" &
@@ -404,8 +427,10 @@ nsight compute ./build/examples/upscaler-minimal model.gguf input.ppm
 ### Regenerate Version Header
 ```bash
 cd build
-cmake ..  # Regenerates upscaler_version.h from git tags
+cmake ..  # Re-runs configure_file for upscaler_version.h
 ```
+The version is set by `UPSCALER_VERSION_MAJOR/MINOR/PATCH` in the root
+`CMakeLists.txt` (not from git tags); edit those values, then re-configure.
 
 ### Update Python Bindings
 ```bash
@@ -421,7 +446,7 @@ pip install -e . --no-build-isolation
 1. Add declaration to `include/upscaler.h`
 2. Add implementation to appropriate `src/` file
 3. Add Python binding in `bindings/python/upscaler/src/context.cpp`
-   (and the ctypes side under `bindings/python/upscaler/ctypes (upscaler-ctypes/)`)
+   (and the ctypes side under `bindings/python/upscaler-ctypes/`)
 4. Add C++ wrapper in `include/upscaler.h` (C++ section)
 5. Add test in `tests/cpp/test_api.cpp`
 
@@ -476,12 +501,12 @@ ctest --output-on-failure
 set -e
 
 echo "Checking C++ format..."
-clang-format --dry-run --Werror include/*.h src/**/*.cpp examples/*.cpp tests/cpp/*.cpp
+clang-format --dry-run --Werror include/*.h $(find src -name '*.cpp') examples/*.cpp tests/cpp/*.cpp
 
 echo "Checking Python format..."
 black --check bindings/python/upscaler/
 isort --check-only bindings/python/upscaler/
-mypy bindings/python/upscaler/
+mypy --follow-imports=skip bindings/python/upscaler/
 flake8 bindings/python/upscaler/
 ```
 

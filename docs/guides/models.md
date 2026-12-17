@@ -6,32 +6,33 @@ Understanding GGUF model format, supported architectures, and creating custom mo
 
 ## GGUF Format Overview
 
-GGUF (GPT-GGML Unified Format) is a binary format for storing models with metadata. upscaler-lib uses GGUF to store:
+GGUF (GPT-Generated Unified Format) is a binary format for storing models with metadata. upscaler-lib uses GGUF to store:
 
 - **Model weights** (tensors; the converter writes F32 — see below)
 - **Architecture metadata** (type, scale factor, channels)
-- **Author information** (name, description, version)
+- **Author information** (author, description, version)
 
-### Required Metadata Keys
+### Metadata Keys
 
 The loader requires only `upscaler.scale_factor` to be present and `> 0`
 (any positive value, including 1x for denoise models — it is **not**
-validated per architecture; `src/core/model_info.cpp`). Architecture is
-detected **only** from `general.architecture`; tensor-name inference was
-removed, and there is no `upscaler.model_type` key (never read or written).
+validated per architecture; `src/core/context_init.cpp`,
+`src/core/model_info.cpp`). Architecture is detected **only** from
+`general.architecture`; tensor-name inference was removed, and there is no
+`upscaler.model_type` key (never read or written).
 
-| Key | Type | Description |
-|-----|------|-------------|
-| `upscaler.scale_factor` | UINT32 | Scale factor, any `> 0` (1x … 16x in practice; documented scales per arch below) |
-| `upscaler.input_channels` | UINT32 | Input channels (typically 3 for RGB) |
-| `upscaler.output_channels` | UINT32 | Output channels (typically 3) |
-| `general.architecture` | STRING | Architecture identifier (see table below) |
+| Key | Type | Required | Description |
+|-----|------|----------|-------------|
+| `upscaler.scale_factor` | UINT32 | yes | Scale factor, any `> 0` (1x … 16x in practice; see the note on scales below) |
+| `upscaler.input_channels` | UINT32 | no | Input channels; defaults to 3 (RGB) when absent |
+| `upscaler.output_channels` | UINT32 | no | Output channels; defaults to `upscaler.input_channels` when absent |
+| `general.architecture` | STRING | no | Architecture identifier (see table below). When absent, the model falls back to CUSTOM if `upscaler.scale_factor` exists, otherwise UNKNOWN |
 
 ### Optional Metadata Keys
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `general.name` | STRING | Model display name |
+| `general.name` | STRING | Model display name (ignored by the library; never read) |
 | `general.author` | STRING | Author name |
 | `general.description` | STRING | Model description |
 | `general.version` | STRING | Model version |
@@ -40,29 +41,33 @@ removed, and there is no `upscaler.model_type` key (never read or written).
 
 ## Supported Architectures
 
-Scales below are the *documented* ones for each architecture; the loader
-only requires `upscaler.scale_factor > 0`.
+The scale factor is **not** tied to the architecture: the loader reads
+`upscaler.scale_factor` from the GGUF and accepts any value `> 0`
+(`src/core/context_init.cpp`). The architecture string only selects the graph
+builder, so no per-architecture scale combinations are asserted here; only
+combinations with test evidence would be listed, and there are none. Other
+docs (e.g. `docs/api/enums.md`) that map architectures to "typical" scales
+should reference this file instead of restating them.
 
-| Model type | GGUF `general.architecture` | Documented scales |
-|------------|-----------------------------|-------------------|
-| Real-ESRGAN | `realesrgan` | 2x, 4x, 8x, 16x |
-| ESRGAN | `esrgan` | 2x, 4x, 8x, 16x |
-| SRVGG / Anime / Video | `srvgg`, `realesrgan-anime`, `realesrgan-video` | 2x, 4x, 8x |
-| HAT | `hat` | 2x, 4x, 8x, 16x |
-| RCAN | `rcan` | 2x, 4x, 8x, 16x |
-| SRCNN / FSRCNN / ESPCN / VDSR | `srcnn`, `fsrcnn`, `espcn`, `vdsr` | 2x, 3x, 4x |
-| SwinIR | `swinir` | 2x, 4x, 8x |
-| BasicVSR (video) | `basicvsr` | 2x, 4x |
-| IconVSR (video) | `iconvsr` | 2x, 4x |
-| Swin2SR | `swin2sr` | 2x, 4x, 8x |
-| Waifu2x | `waifu2x` | 2x |
-| DAT | `dat` | 2x, 4x, 8x, 16x |
-| RealPLKSR (denoise/restore) | `realplksr` | 1x |
-| Custom / Unknown | `custom` or missing | Generic graph builder (see note under Custom) |
+| Model type | GGUF `general.architecture` |
+|------------|-----------------------------|
+| Real-ESRGAN | `realesrgan` |
+| ESRGAN | `esrgan` |
+| SRVGG / Anime / Video | `srvgg`, `realesrgan-anime`, `realesrgan-video` |
+| HAT | `hat` |
+| RCAN | `rcan` |
+| SRCNN / FSRCNN / ESPCN / VDSR | `srcnn`, `fsrcnn`, `espcn`, `vdsr` |
+| SwinIR | `swinir` |
+| BasicVSR (video) | `basicvsr` |
+| IconVSR (video) | `iconvsr` |
+| Swin2SR | `swin2sr` |
+| Waifu2x | `waifu2x` |
+| DAT | `dat` |
+| RealPLKSR (denoise/restore) | `realplksr` |
+| Custom / Unknown | `custom` or missing (generic graph builder; see note under Custom) |
 
 ### Real-ESRGAN (`general.architecture = "realesrgan"`)
 - **Use case**: General photo enhancement, real-world images
-- **Scale factors**: 2x, 4x, 8x, 16x (documented)
 - **Models**: `realesrgan-x2`, `realesrgan-x4` — note `realesrgan-anime-x4`
   is **not** Real-ESRGAN: its `general.architecture` is `realesrgan-anime`,
   which maps to SRVGG (below)
@@ -72,26 +77,21 @@ only requires `upscaler.scale_factor > 0`.
 
 ### ESRGAN (`general.architecture = "esrgan"`)
 - **Use case**: Anime, artwork, illustrations
-- **Scale factors**: 2x, 4x, 8x, 16x (documented)
 - **Models**: `ESRGAN_x4`, `ESRGAN_anime_x4`
 
 ### SRVGG (`general.architecture = "srvgg"`, `"realesrgan-anime"`, `"realesrgan-video"`)
 - **Use case**: Compact CNN (Real-ESRGAN anime/video variants, `realesr-general-x4v3`)
-- **Scale factors**: 2x, 4x, 8x (documented)
 
 ### Waifu2x (`general.architecture = "waifu2x"`)
 - **Use case**: Anime-style images, noise reduction
-- **Scale factors**: 2x
 - **Models**: `waifu2x_noise0`, `waifu2x_noise1`, `waifu2x_noise2`, `waifu2x_noise3`
 
 ### SwinIR (`general.architecture = "swinir"`)
 - **Use case**: Transformer-based, high quality
-- **Scale factors**: 2x, 4x, 8x
 - **Models**: `swinir_light_x2`, `swinir_classical_sr_x4`
 
 ### RealPLKSR (`general.architecture = "realplksr"`)
 - **Use case**: Denoise/restoration (neosr partial large-kernel CNN, PLKBlock x28)
-- **Scale factors**: 1x (denoise); `upscaler.scale_factor = 1` is valid
 - **Models**: `1xDeNoise_realplksr_otf`, `1xDeJPG_realplksr_otf`
 - Convert with:
   `.venv/bin/python scripts/convert_model.py --input model.pth --output model.gguf --arch realplksr --scale 1`
@@ -99,20 +99,19 @@ only requires `upscaler.scale_factor > 0`.
   the GroupNorm uses `norm_groups=4` with `eps=1e-5` (neosr defaults).
 
 ### HAT (`general.architecture = "hat"`) / RCAN (`"rcan"`)
-- **Scale factors**: 2x, 4x, 8x, 16x (documented)
+- Hybrid Attention Transformer and Residual Channel Attention Network builders.
 
 ### SRCNN / FSRCNN / ESPCN / VDSR (`"srcnn"`, `"fsrcnn"`, `"espcn"`, `"vdsr"`)
 - All four strings map to the same builder (`UPSCALER_MODEL_SRCNN`)
-- **Scale factors**: 2x, 3x, 4x (documented)
 
 ### BasicVSR (`"basicvsr"`) / IconVSR (`"iconvsr"`) — video
-- **Scale factors**: 2x, 4x (documented)
+- Video super-resolution builders.
 
 ### Swin2SR (`general.architecture = "swin2sr"`)
-- **Scale factors**: 2x, 4x, 8x (documented); delegates to the HAT builder
+- Delegates to the HAT builder.
 
 ### DAT (`general.architecture = "dat"`)
-- **Scale factors**: 2x, 4x, 8x, 16x (documented)
+- Dual Attention Transformer.
 
 ### Custom
 - **Use case**: User-trained models
@@ -147,7 +146,7 @@ compute shader, `GGML_VK_CONV2D_DIRECT=1`, also exists but measured
 | SRCNN / FSRCNN / ESPCN / VDSR | 5 (ESPCN branch: 3; SRCNN branch: 2) | runtime; SRCNN conv1 9x9, FSRCNN 5x5 + 1x1/3x3 middle, VDSR 3x3, ESPCN features 5x5 |
 | HAT | 7 (incl. 1x1 channel attention on GAP output) | runtime; conventionally 3x3 + 1x1 CA |
 | RCAN | 7 (incl. 1x1 channel attention on GAP output) | runtime; conventionally 3x3 + 1x1 CA |
-| DAT | `dat_conv` central helper (16 indirect sites) + 1 direct upsample conv + depthwise convs via `ggml_conv_2d_dw` (pad also derived) | runtime; conventionally 3x3, 1x1 interactions, 3x3 depthwise |
+| DAT | `dat_conv` central helper (16 indirect sites) + 1 direct upsample conv + depthwise convs via `apply_depthwise_conv_direct()` (pad also derived; fast CPU/F32 path is a custom op, otherwise the single `GGML_OP_CONV_2D_DW` node from `ggml_conv_2d_dw_direct`) | runtime; conventionally 3x3, 1x1 interactions, 3x3 depthwise |
 | BasicVSR / IconVSR | 4 (IconVSR delegates to BasicVSR) | runtime; conventionally 3x3 |
 | RealPLKSR | 6 direct sites (five 3x3 + one 1x1 refine) + 17x17 partial large-kernel conv via `ggml_conv_2d` (outside the direct-kernel range) | fixed by architecture: 3x3, 1x1, 17x17 |
 | SwinIR | none (interpolation fallback in this builder) | — |
@@ -199,14 +198,14 @@ quantized GGUFs needs a different tool.)
 
 ## Creating Test Models
 
-### Simple Identity Model (for testing)
+### Simple Test Model (for testing)
 
 ```bash
 # Using the C++ example (after building):
 ./build/examples/create_test_model build/test_model.gguf
 ```
 
-This creates a minimal 1x1 convolution that acts as identity (pass-through).
+This writes `general.architecture = "custom"` and `upscaler.scale_factor = 2` with a single 1x1 convolution (identity weights). The custom builder applies the convolution, but the result does not match the 2x output shape, so it discards the graph and falls back to 2x bicubic interpolation (`src/processing/graph/archs/graph_custom.cpp`). At runtime the model therefore performs a 2x bicubic upscale, not an identity pass-through.
 
 ### Custom Python Script
 
@@ -351,12 +350,12 @@ free(data);  // Can free after init - library copies needed data
 with upscaler.Context() as ctx:
     ctx.load_model("model.gguf")
     
-    # Basic info
-    print(f"Type: {ctx.get_model_type()}")           # Enum
-    print(f"Scale: {ctx.get_scale_factor()}x")       # 2, 4, etc.
-    print(f"In channels: {ctx.get_input_channels()}")  # 3
-    print(f"Out channels: {ctx.get_output_channels()}") # 3
-    print(f"Backend: {ctx.get_backend_name()}")
+    # Basic info (ctypes properties; pybind11 uses get_model_type(), get_scale_factor(), ...)
+    print(f"Type: {ctx.model_type}")           # Enum
+    print(f"Scale: {ctx.scale_factor}x")       # 2, 4, etc.
+    print(f"In channels: {ctx.input_channels}")  # 3
+    print(f"Out channels: {ctx.output_channels}") # 3
+    print(f"Backend: {ctx.backend_name}")
     
     # Detailed info
     info = ctx.get_model_info()
@@ -403,13 +402,9 @@ def validate_model(path):
         reader = gguf.GGUFReader(path)
         fields = reader.fields
         
-        # Check required fields
-        required = [
-            "upscaler.scale_factor",
-            "upscaler.input_channels", 
-            "upscaler.output_channels",
-            "general.architecture"
-        ]
+        # Only the scale factor is required; channels default to 3 /
+        # input_channels and a missing architecture falls back to CUSTOM/UNKNOWN.
+        required = ["upscaler.scale_factor"]
         
         for field in required:
             if field not in fields:

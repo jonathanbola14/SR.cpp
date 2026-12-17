@@ -2,6 +2,22 @@
 
 How upscaler-lib handles memory allocation, pooling, and device memory.
 
+## Contents
+
+- [Memory Model](#memory-model)
+- [Allocation Strategy](#allocation-strategy)
+- [GGML Memory Allocator](#ggml-memory-allocator)
+- [Core Memory Mechanisms](#core-memory-mechanisms)
+- [Backend-Specific Memory](#backend-specific-memory)
+- [Tiling Memory Optimization](#tiling-memory-optimization)
+- [Python Memory Management](#python-memory-management)
+- [Memory Estimation](#memory-estimation)
+- [Memory Leaks Prevention](#memory-leaks-prevention)
+- [Common Memory Issues](#common-memory-issues)
+- [Performance Tips](#performance-tips)
+- [Debugging Memory](#debugging-memory)
+- [Summary](#summary)
+
 ---
 
 ## Memory Model
@@ -28,28 +44,37 @@ How upscaler-lib handles memory allocation, pooling, and device memory.
 
 ## Allocation Strategy
 
-### 1. Model Weights (Persistent)
+### 1. Model Weights (Persistent, Uploaded Lazily)
 ```cpp
-// Loaded once at model init, freed at context destroy
-// Stored in device memory for GPU backends
-// Quantized weights stored compressed, dequantized on-the-fly
+// The GGUF is parsed at model init, but weights are NOT uploaded then.
+// They reach the backend lazily through the shared weight arena on the
+// first graph build (context_init.cpp, weight_loading.cpp), and the arena
+// lives until context destroy.
 
 size_t model_memory = 0;
 for (tensor : model.tensors) {
-    model_memory += tensor.size * ggml_type_size(tensor.type);
+    model_memory += ggml_nbytes(tensor);
 }
-// Typical: 10-100 MB for upscaling models
+// Order-of-magnitude estimate only: tens of MB for typical upscaling
+// models, more for large ones.
 ```
 
-### 2. Graph Workspace (Per-Context, Persistent)
+### 2. Graph Workspace (Per Context, Cached Per Shape)
 ```cpp
-// Allocated once after graph build
-// Reused for every inference
-// Contains: intermediate tensors, activation buffers
+// The compute context and graph are rebuilt whenever the input shape,
+// explicit output size or scale mode changes (process_api.cpp); repeated
+// calls with the same shape reuse the cached graph and its buffers.
+// Contains: intermediate tensors, activation buffers.
 
-size_t workspace_size = ggml_gallocr_get_buffer_size(allocator, graph);
-// Typical: 50-500 MB depending on model and tile size
+// Buffer index 0: the allocator's first (usually only) buffer.
+size_t workspace_size = ggml_gallocr_get_buffer_size(allocator, 0);
+// Order-of-magnitude estimate: hundreds of MB depending on model and
+// tile size.
 ```
+
+The tiled path also keeps up to four pre-built tile graphs in an LRU
+cache (see [Tile Graph LRU Cache](#tile-graph-lru-cache)), so peak
+workspace can be several graphs' worth.
 
 ### 3. Input/Output Tensors (Per-Inference)
 ```cpp
@@ -74,14 +99,14 @@ GGML uses a **graph allocator** (`ggml_gallocr`) that:
 // 1. Build graph
 struct ggml_cgraph* graph = ggml_build_forward_expand(ctx, output);
 
-// 2. Create allocator for backend
-struct ggml_gallocr* allocator = ggml_gallocr_new(ggml_backend_get_default());
+// 2. Create allocator for the context's backend buffer type
+struct ggml_gallocr* allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));
 
 // 3. Reserve (analyze lifetimes)
 ggml_gallocr_reserve(allocator, graph);
 
 // 4. Allocate (assign buffers)
-ggml_gallocr_alloc(allocator, graph);
+ggml_gallocr_alloc_graph(allocator, graph);
 
 // 5. Execute many times (buffers reused)
 for (inference) {
@@ -111,51 +136,117 @@ Allocator assigns:
 
 ---
 
+## Core Memory Mechanisms
+
+These four pieces are what keep memory bounded in real workloads. Each is
+derived from the source named under its heading.
+
+### Shared Weight Arena
+
+Source: `src/processing/graph/weight_loading.cpp`.
+
+Each graph built on a context used to allocate its own backend buffer with a
+full copy of the model weights: with the sync graph plus four cached tile
+graphs that was up to five resident copies of the same read-only payloads,
+re-uploaded from the GGUF on every build.
+
+The arena deduplicates them. `upscaler_alloc_weight_buffer()` binds each
+graph's weight tensors into a slot of one append-only arena of backend
+segments owned by the context, and `upscaler_load_model_weights()` uploads
+each distinct payload once. Later graphs hit the existing slot (the exact
+offset of the first upload) and skip the copy. Because the arena lives as
+long as the context, evicting a tile graph no longer churns weight memory,
+and only one copy is retained.
+
+Payload identity is the source tensor plus transform flags plus destination
+shape/type for GGUF-derived weights, and a hash of the bytes for generated
+constants (DAT window plans, folded conv/BN weights), whose shapes differ
+per tile size and therefore miss correctly. `UPSCALER_SHARED_WEIGHTS=0`
+restores the old per-graph buffer behavior.
+
+### Tile Graph LRU Cache
+
+Source: `src/processing/pipeline/tile_graph.cpp`.
+
+Building a tile graph includes the weight upload, so rebuilding every unique
+tile size on every tiled call dominates batch/video workloads. Graphs are
+cached on the context, keyed by everything that changes shape: `(N, src_w,
+src_h, C, scale, mode, effective batch)`.
+
+The cache holds at most four entries (`UPSCALER_TILE_GRAPH_CACHE_MAX`) — the
+most a single tiled call builds (up to four unique tile sizes) — so peak
+memory does not grow versus the uncached path. Eviction is LRU and happens
+*before* building on a miss, so a full cache never momentarily holds MAX+1
+graphs. Entries touched by the current call carry the newest ticks, and a
+call touches at most the capacity, so it never evicts a graph it is about to
+use.
+
+On top of the entry count, retained graphs are capped in device bytes (arena
+plus per-graph weight buffer, `cache_bytes`), default 512 MiB, settable with
+`UPSCALER_TILE_GRAPH_CACHE_BYTES` (0 disables). The cap is soft: eviction
+never removes the 3 most recently used entries (one call's prefetched working
+set), so excess is trimmed by later misses. Eviction synchronizes the
+backend first, because Vulkan defers part of the submission past
+`upscaler_wait()` and freeing buffers under pending work segfaults. The cache
+is freed in `upscaler_free()`.
+
+### Tiling Memory-Estimate Cache
+
+Source: `src/processing/pipeline/tiling.cpp`.
+
+Each `upscaler_estimate_tile_memory()` miss builds a full graph and reserves
+its backend buffers. `upscaler_suggest_tiling()` probes several candidate
+tile sizes (the full image plus binary-search steps), which is expensive when
+repeated per call, e.g. every video frame. Estimates depend only on the
+loaded model/backend and the probed shape, so they are cached on the context
+(up to 32 entries, LRU). The available-memory budget is still queried fresh
+on every `upscaler_suggest_tiling()` call. Only successful estimates are
+cached, so a transient allocation failure never poisons the cache.
+
+### Banded Host I/O
+
+Source: `src/processing/pipeline/process_api.cpp`,
+`src/processing/pipeline/tile_stitch.cpp`.
+
+The full-frame host staging pair (`scratch_input`/`scratch_output`) is
+replaced by one transient band buffer of about 4 MiB. At 4K with scale 4 the
+packed output scratch alone would be ~1.6 GiB of host RAM.
+
+- **Input**: NHWC rows are transposed into plane-major staging one band at a
+  time and `tensor_set` per (batch, channel) plane slice, so no full-frame
+  NHWC→ggml transpose buffer is materialized. Non-F32 input is converted to
+  float per band.
+- **Output**: the tile output is converted and stitched in row bands (~4 MiB
+  of float per band, aligned to whole packed rows), so no full-tile NHWC
+  buffer (nor a second full-tile buffer for non-F32 dtypes) is materialized.
+  The finite-check retry path is the only one that still allocates a full
+  tile, and it is rare.
+
+Eligibility is decided from the output tensor shape. When eligible, the
+retained full-frame scratch buffers are never touched; otherwise the legacy
+scratch path runs unchanged. `UPSCALER_BANDED_IO=0` disables the banded path.
+
+---
+
 ## Backend-Specific Memory
 
-### Vulkan
+### GPU backends (Vulkan, CUDA, Metal, ...)
 ```cpp
-// VkDeviceMemory allocations
-// Types:
-// - VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT (weights, workspace)
-// - VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | HOST_COHERENT_BIT (staging)
-
-// Staging pattern:
-VkBuffer staging_buffer;
-VkDeviceMemory staging_memory;
-// Copy host→staging (vkMapMemory + memcpy)
-// vkCmdCopyBuffer(staging → device_local)
-// vkCmdCopyBuffer(device_local → staging) for readback
-```
-
-### CUDA
-```cpp
-// cudaMalloc for device memory
-// cudaMallocHost for pinned host memory (faster transfers)
-// cudaMemcpyAsync with streams for overlap
-
-// Unified memory (optional):
-cudaMallocManaged(&ptr, size);  // Automatic migration
-```
-
-### Metal
-```cpp
-// MTLBuffer with storage modes:
-// - MTLResourceStorageModePrivate (GPU only, fastest)
-// - MTLResourceStorageModeShared (Unified, CPU+GPU)
-// - MTLResourceStorageModeManaged (Explicit sync)
-
-// Apple Silicon: Shared = Unified memory (no copy!)
-id<MTLBuffer> buffer = [device newBufferWithLength:size 
-                                         options:MTLResourceStorageModeShared];
+// Weights, graph arenas and I/O staging are allocated by the backend
+// through ggml_backend_get_default_buffer_type(ctx->backend); the
+// upscaler never calls Vulkan/CUDA/Metal APIs directly.
 ```
 
 ### CPU
 ```cpp
-// Standard malloc/aligned_alloc
-// OpenMP thread-local buffers for parallel regions
-// NUMA-aware allocation (optional)
+// Everything is host memory: malloc/aligned buffers, with thread-local
+// scratch for parallel regions. No device copy and no staging buffers.
 ```
+
+The concrete allocations (`VkDeviceMemory` flags, `cudaMalloc` vs pinned
+host memory, `MTLResourceStorageMode*`) are internal to the vendored ggml
+backends under `ggml/src/ggml-vulkan`, `ggml/src/ggml-cuda` and
+`ggml/src/ggml-metal`; they are not part of the upscaler's architecture.
 
 ---
 
@@ -210,12 +301,15 @@ output = ctx.upscale_with_options(large_img, tiling=tiling)
 # Still allocates full output, but processes in tiles internally
 ```
 
-### Zero-Copy (Advanced)
-```python
-# Pre-allocate output
-output = np.empty((2048, 2048, 3), dtype=np.float32)
-ctx.process_with_options(img, ..., output=output)
-# Writes directly to pre-allocated buffer
+### Zero-Copy Output (C API Only)
+```c
+// The Python binding always returns a fresh array; there is no `output=`
+// kwarg (see upscale_with_options in _upscaler_pybind.pyi). Writing into a
+// caller-owned buffer is only exposed through the C API:
+upscaler_process_options options = UPSCALER_PROCESS_OPTIONS_DEFAULT;
+options.output_dtype = UPSCALER_DTYPE_FLOAT32;
+int rc = upscaler_process_with_options(ctx, input, N, H, W, C, output, &options);
+// `output` must hold N*out_H*out_W*output_channels elements of output_dtype.
 ```
 
 ### Memory Profiling
@@ -332,11 +426,12 @@ output = ctx.upscale_with_options(large_img, tiling=tiling)
 # 2. Reduce batch_size
 tiling.batch_size = 1
 
-# 3. Use float16
-options = upscaler.ProcessOptions(
-    input_dtype=upscaler.DataType.FLOAT16,
-    output_dtype=upscaler.DataType.FLOAT16
-)
+# 3. Use float16 (ProcessOptions has only a no-arg constructor:
+#    create it, then set the mutable fields)
+options = upscaler.ProcessOptions()
+options.input_dtype = upscaler.DataType.FLOAT16
+options.output_dtype = upscaler.DataType.FLOAT16
+output = upscaler.upscale_image_with_options("model.gguf", large_img, options)
 
 # 4. Use CPU backend (system RAM)
 ctx.load_model("model.gguf", backend=upscaler.BackendType.CPU)
@@ -390,13 +485,16 @@ ctx.upscale(dummy)  # Warmup
 output = ctx.upscale(real_img)
 ```
 
-### 2. Reuse Output Buffer
+### 2. Reuse the Context, Not the Output Buffer
 ```python
-# Avoid repeated allocation
-output = np.empty_like(expected_output_shape)
-for img in images:
-    ctx.upscale_with_options(img, ..., output=output)
-    save(output)
+# upscale_with_options always returns a NEW array: there is no `output=`
+# kwarg. What you can reuse is the context (graph and buffers keyed by
+# shape), so keep every image the same size to stay on the cached graph.
+with upscaler.Context() as ctx:
+    ctx.load_model("model.gguf")
+    for img in images:
+        output = ctx.upscale_with_options(img, tiling=tiling)
+        save(output)
 ```
 
 ### 3. Use Appropriate Tile Size
@@ -451,12 +549,19 @@ sudo powermetrics --samplers gpu_power -i 1000 -n 10
 
 ## Summary
 
-| Memory Type | Lifetime | Location | Size |
-|-------------|----------|----------|------|
-| Model weights | Context | Device | 10-100 MB |
-| Graph workspace | Context | Device | 50-500 MB |
+| Memory Type | Lifetime | Location¹ | Size (estimate) |
+|-------------|----------|-----------|-----------------|
+| Model weights (shared arena) | Context | Device | tens of MB |
+| Graph workspace (per cached shape) | Context | Device | hundreds of MB |
+| Cached tile graphs (up to 4) | Context | Device | ≤ 512 MiB soft cap |
+| Tiling estimate cache | Context | Host | small |
 | Input tensor | Inference | Host→Device | H×W×C×4B |
 | Output tensor | Inference | Device→Host | H×W×C×scale²×4B |
+| Banded I/O staging | Inference | Host | ~4 MiB |
 | Staging buffers | Transfer | Host (pinned) | Same as I/O |
 
-**Key principle**: Build once, allocate once, execute many times.
+¹ On the CPU backend there is no separate device: everything is host memory.
+
+**Key principle**: build the graph once per shape, reuse it for every
+inference of that shape. Sizes above are order-of-magnitude estimates, not
+measured limits.

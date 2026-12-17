@@ -36,9 +36,9 @@ def upscale_large_image(input_path, output_path, model_path,
     
     with upscaler.Context() as ctx:
         ctx.load_model(model_path, backend=upscaler.BackendType.AUTO)
-        scale = ctx.get_scale_factor()
-        
-        print(f"Model: {ctx.get_model_type()}, Scale: {scale}x")
+        scale = ctx.scale_factor  # pybind11: ctx.get_scale_factor()
+
+        print(f"Model: {ctx.model_type_name}, Scale: {scale}x")  # pybind11: get_model_type_name()
         print(f"Tiling: {tile_size}x{tile_size}, overlap={overlap}")
         print(f"Output will be: {w*scale}x{h*scale}")
         
@@ -114,7 +114,9 @@ class AsyncUpscaler:
         
         def worker():
             try:
-                if tiling:
+                if tiling or progress_callback:
+                    # Options on the async path are ctypes-only
+                    # (upscale_async_with_options); pybind11 has just upscale_async.
                     self.ctx.upscale_async_with_options(
                         img,
                         tiling=tiling,
@@ -152,17 +154,21 @@ class AsyncUpscaler:
         self.ctx.cancel()
         if self.thread:
             self.thread.join(timeout=1.0)
+    
+    def close(self):
+        """Release the native context."""
+        self.ctx.close()
 
 # Usage
 def progress_ui(p: float) -> bool:
     print(f"\rProgress: {p*100:.1f}%", end="", flush=True)
     return True
 
-upscaler = AsyncUpscaler("realesrgan-x4.gguf")
+async_up = AsyncUpscaler("realesrgan-x4.gguf")
 img = np.random.rand(2048, 2048, 3).astype(np.float32)
 
 tiling = upscaler.TilingConfig(512, 512, 32)
-thread = upscaler.upscale_async(img, tiling=tiling, progress_callback=progress_ui)
+thread = async_up.upscale_async(img, tiling=tiling, progress_callback=progress_ui)
 
 # Simulate UI doing other work
 print("Processing in background...")
@@ -171,16 +177,20 @@ print("\nDoing other work...")
 
 # Wait for result
 try:
-    output = upscaler.wait()
+    output = async_up.wait()
     print(f"\nDone! Output: {output.shape}")
-except upscaler.UpscalerError as e:
-    if e.code == upscaler.ErrorCode.PROGRESS_CANCELLED:
+except Exception as e:
+    # ctypes raises upscaler.ctypes.exceptions.UpscalerError;
+    # pybind11 raises RuntimeError/KeyboardInterrupt.
+    if getattr(e, "code", None) == upscaler.ErrorCode.PROGRESS_CANCELLED:
         print("\nCancelled")
     else:
         print(f"\nError: {e}")
+finally:
+    async_up.close()
 
 # To cancel:
-# upscaler.cancel()
+# async_up.cancel()
 ```
 
 ---
@@ -343,19 +353,18 @@ def benchmark_dtypes(model_path, input_path):
         ctx.load_model(model_path)
         
         for name, img, in_dtype, out_dtype in configs:
-            opts = upscaler.ProcessOptions(
-                input_dtype=in_dtype,
-                output_dtype=out_dtype
-            )
+            # ProcessOptions has no keyword constructor in the pybind11 binding
+            # (only py::init<>()), and upscale_with_options takes no `options`
+            # argument -- pass the dtypes straight through.
             
             # Warmup
-            ctx.upscale_with_options(img, options=opts)
+            ctx.upscale_with_options(img, input_dtype=in_dtype, output_dtype=out_dtype)
             
             # Benchmark
             times = []
             for _ in range(10):
                 start = time.perf_counter()
-                ctx.upscale_with_options(img, options=opts)
+                ctx.upscale_with_options(img, input_dtype=in_dtype, output_dtype=out_dtype)
                 times.append((time.perf_counter() - start) * 1000)
             
             avg = sum(times) / len(times)
@@ -517,7 +526,8 @@ class UpscaleApp:
             if options:
                 options['progress_callback'] = progress_cb
             
-            # Start async
+            # Start async. Options on the async path are ctypes-only
+            # (upscale_async_with_options); pybind11 has just upscale_async(img).
             self.ctx.upscale_async_with_options(img, **options)
             
             # Wait in background
@@ -553,6 +563,7 @@ if __name__ == "__main__":
     root = tk.Tk()
     app = UpscaleApp(root)
     root.mainloop()
+    app.ctx.close()  # release the native context
 ```
 
 ---
@@ -569,7 +580,7 @@ import tempfile
 import shutil
 
 def upscale_video_frames(input_video, output_video, model_path, 
-                         scale=4, fps=None, backend=upscaler.BackendType.AUTO):
+                         fps=None, backend=upscaler.BackendType.AUTO):
     """Upscale video by processing frames."""
     
     # Open input video
@@ -583,20 +594,24 @@ def upscale_video_frames(input_video, output_video, model_path,
     in_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     
-    out_width = in_width * scale
-    out_height = in_height * scale
     out_fps = fps or in_fps
     
     print(f"Input: {in_width}x{in_height} @ {in_fps:.1f}fps, {total_frames} frames")
+    
+    # Initialize upscaler
+    ctx = upscaler.Context()
+    ctx.load_model(model_path, backend=backend)
+    
+    # Size the writer from the model's scale factor: frames are upscaled by the
+    # model, so the writer must match its output, not an assumed scale.
+    scale = ctx.scale_factor  # pybind11: ctx.get_scale_factor()
+    out_width = in_width * scale
+    out_height = in_height * scale
     print(f"Output: {out_width}x{out_height} @ {out_fps:.1f}fps")
     
     # Setup output video writer
     fourcc = cv2.VideoWriter_fourcc(*'mp4v')
     out = cv2.VideoWriter(output_video, fourcc, out_fps, (out_width, out_height))
-    
-    # Initialize upscaler
-    ctx = upscaler.Context()
-    ctx.load_model(model_path, backend=backend)
     
     # Configure tiling for video frames (usually large)
     tiling = upscaler.TilingConfig(512, 512, 32)
@@ -635,8 +650,7 @@ def upscale_video_frames(input_video, output_video, model_path,
 upscale_video_frames(
     "input.mp4",
     "output_4x.mp4",
-    "realesrgan-x4.gguf",
-    scale=4
+    "realesrgan-x4.gguf"
 )
 ```
 
@@ -651,5 +665,5 @@ upscale_video_frames(
 | Progress | `progress_callback` in options | User feedback |
 | Cancellation | Return `False` from callback | User cancel |
 | Batch | ThreadPoolExecutor + per-thread Context | Multiple images |
-| Dtypes | `ProcessOptions.input/output_dtype` | Memory/quality tradeoff |
+| Dtypes | `upscale_with_options(input_dtype=, output_dtype=)` | Memory/quality tradeoff |
 | Video | Frame-by-frame with OpenCV | Video upscaling |

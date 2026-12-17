@@ -17,15 +17,23 @@ a [ggml](https://github.com/ggml-org/ggml) backend (vendored in `ggml/` — see
 The selection layer is `src/device/backend_manager.cpp`:
 
 - `upscaler_load_backends()` — loads all ggml backends
-  (`ggml_backend_load_all()`).
-- `upscaler_backend_type_to_ggml()` / the name switch in
-  `upscaler_init_backend()` — maps the public `upscaler_backend_type` enum to
-  a ggml backend name (`CPU`, `CUDA`, `Vulkan`, `Metal`, `OpenCL`, `SYCL`).
-- `upscaler_init_backend(backend_type, device_id, ...)` — creates the backend
-  with `ggml_backend_init_by_name()`; when `device_id >= 0` it resolves the
-  specific `ggml_backend_dev_t` first.
-- `upscaler_load_backends`/`upscaler_apply_num_threads_to_backend()` — push
-  the effective CPU thread count (`upscaler_effective_num_threads()`:
+  (`ggml_backend_load_all()`); it does not touch CPU thread counts.
+- `upscaler_backend_type_to_ggml()` — maps the public
+  `upscaler_backend_type` enum to a ggml device type
+  (`enum ggml_backend_dev_type`: `CPU` or `GPU`), used by device
+  enumeration.
+- `upscaler_init_backend(backend_type, device_id, ...)` — maps the enum to a
+  ggml backend name (`CPU`, `CUDA`, `Vulkan`, `Metal`, `OpenCL`, `SYCL`) in a
+  `switch`. With `device_id >= 0` it walks the ggml devices, prefix-matches
+  the backend name (`Vulkan` matches `Vulkan0`), and calls
+  `ggml_backend_dev_init()` on the requested one; when that does not resolve
+  a device (or `device_id < 0`) it goes through
+  `upscaler_init_backend_by_prefix()`, which prefix-matches the first device
+  with that name and only falls back to `ggml_backend_init_by_name()` (exact
+  match) when nothing matches.
+- `upscaler_apply_num_threads_to_backend()` (called from
+  `upscaler_init_backend()`) and `upscaler_set_configured_num_threads()` —
+  push the effective CPU thread count (`upscaler_effective_num_threads()`:
   setter > `UPSCALER_NUM_THREADS` env > hardware concurrency) to live CPU
   backends (tracked in a registry, unregistered in `upscaler_free()`).
 

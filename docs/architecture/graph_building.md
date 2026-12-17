@@ -2,6 +2,27 @@
 
 How upscaler-lib constructs GGML compute graphs from GGUF models.
 
+## Contents
+
+- [Overview](#overview)
+- [Architecture Detection](#architecture-detection)
+- [Graph Dispatch](#graph-dispatch)
+- [Real-ESRGAN / ESRGAN Graph](#real-esrgan--esrgan-graph)
+  - [SRVGG compact path](#srvgg-compact-path)
+  - [RRDB path](#rrdb-path)
+  - [Graph construction](#graph-construction)
+  - [RRDB block](#rrdb-block)
+- [ESRGAN Graph](#esrgan-graph)
+- [Waifu2x Graph](#waifu2x-graph)
+- [SwinIR Graph](#swinir-graph)
+- [Custom Graph](#custom-graph)
+- [Pre/Post Processing](#prepost-processing)
+- [Graph Optimization](#graph-optimization)
+- [Tiling Integration](#tiling-integration)
+- [Error Handling](#error-handling)
+- [Extending with New Architectures](#extending-with-new-architectures)
+- [Debugging Graphs](#debugging-graphs)
+
 ---
 
 ## Overview
@@ -16,383 +37,430 @@ GGUF Model → Architecture Detection → Graph Builder → GGML Graph → Backe
 
 ## Architecture Detection
 
+Architecture is detected **only** from GGUF metadata (`general.architecture`);
+there is no tensor-name inference. The function lives in
+`src/core/model_info.cpp`:
+
 ```cpp
-// core/model.cpp
-upscaler_model_type detect_model_type(const gguf_context* ctx) {
-    const char* arch = gguf_get_string(ctx, "general.architecture");
-    
-    if (strcmp(arch, "realesrgan") == 0) return UPSCALER_MODEL_REALESRGAN;
-    if (strcmp(arch, "esrgan") == 0) return UPSCALER_MODEL_ESRGAN;
-    if (strcmp(arch, "waifu2x") == 0) return UPSCALER_MODEL_WAIFU2X;
-    if (strcmp(arch, "swinir") == 0) return UPSCALER_MODEL_SWINIR;
-    if (strcmp(arch, "custom") == 0) return UPSCALER_MODEL_CUSTOM;
-    
+// src/core/model_info.cpp
+upscaler_model_type upscaler_detect_model_type(struct gguf_context *gguf_ctx)
+{
+    int64_t arch_key = gguf_find_key(gguf_ctx, "general.architecture");
+    if (arch_key != -1)
+    {
+        const char *arch = gguf_get_val_str(gguf_ctx, arch_key);
+        if (arch)
+        {
+            if (strcmp(arch, "realesrgan") == 0)
+                return UPSCALER_MODEL_REALESRGAN;
+            // ... one strcmp branch per architecture string ...
+            if (strcmp(arch, "realplksr") == 0)
+                return UPSCALER_MODEL_REALPLKSR;
+        }
+    }
+
+    // Fallback to CUSTOM if model has upscale_factor but no architecture
+    if (gguf_find_key(gguf_ctx, "upscaler.scale_factor") != -1)
+        return UPSCALER_MODEL_CUSTOM;
+
     return UPSCALER_MODEL_UNKNOWN;
 }
 ```
 
----
+Thirteen model types are recognized (`src/core/model_info.cpp:14-52`), several
+architecture strings mapping to the same enum: `srvgg`/`realesrgan-anime`/`realesrgan-video`
+→ `UPSCALER_MODEL_SRVGG`, `srcnn`/`fsrcnn`/`espcn`/`vdsr` →
+`UPSCALER_MODEL_SRCNN`. The remaining strings are `realesrgan`, `esrgan`,
+`waifu2x`, `swinir`, `hat`, `rcan`, `basicvsr`, `iconvsr`, `swin2sr`, `dat` and
+`realplksr`. Note that `"custom"` is **not** matched as a string: an unknown or
+missing architecture becomes `UPSCALER_MODEL_CUSTOM` only when
+`upscaler.scale_factor` exists, otherwise `UPSCALER_MODEL_UNKNOWN`.
 
-## Graph Factory
-
-```cpp
-// processing/graph_factory.cpp
-Graph build_graph(const Model& model) {
-    switch (model.type) {
-        case UPSCALER_MODEL_REALESRGAN:
-            return build_realesrgan_graph(model);
-        case UPSCALER_MODEL_ESRGAN:
-            return build_esrgan_graph(model);
-        case UPSCALER_MODEL_WAIFU2X:
-            return build_waifu2x_graph(model);
-        case UPSCALER_MODEL_SWINIR:
-            return build_swinir_graph(model);
-        case UPSCALER_MODEL_CUSTOM:
-            return build_custom_graph(model);
-        default:
-            throw UpscalerError("Unsupported model type");
-    }
-}
-```
+The full mapping is in [models.md](../guides/models.md#supported-architectures).
 
 ---
 
-## Real-ESRGAN Graph
+## Graph Dispatch
 
-The `realesr-general-x4v3` compact SRVGG variant uses `body.0`, `body.2` through
-`body.64` convolutions with the learned PReLU tensors between them, followed by
-`body.66`. Its packed output channels are pixel-shuffled by the processor, then
-added to the nearest-neighbor-upscaled input.
+Builders are selected at runtime by `upscaler_build_model_graph_runtime()` in
+`src/processing/graph/graph_dispatch.cpp:77-144`. Every architecture has a
+`build_<arch>_graph_runtime(uctx, compute_ctx, input_tensor, out_H, out_W)`
+declared in `src/processing/graph/graph_builders.h` and returning
+`struct ggml_cgraph *` (or `NULL` on failure):
 
-### Architecture
-```
-Input → Conv → RRDB × N → Upsample → Conv → Output
-```
-
-### Components
-1. **Initial Conv**: 3×3, in_ch → 64
-2. **RRDB Blocks** (typically 23):
-   - Residual Dense Block (3 conv layers + concat)
-   - Residual scaling (0.2)
-3. **Upsampling**: Pixel shuffle (2× or 4×)
-4. **Final Conv**: 3×3, 64 → out_ch
-
-### GGML Graph Construction
 ```cpp
-Graph build_realesrgan_graph(const Model& model) {
-    struct ggml_context* ctx = model.ggml_ctx;
-    
-    // Input tensor (NHWC)
-    struct ggml_tensor* input = ggml_new_tensor_4d(
-        ctx, GGML_TYPE_F32, in_w, in_h, in_ch, batch);
-    
-    // Initial convolution
-    struct ggml_tensor* x = conv2d(ctx, input, "conv_first.weight", "conv_first.bias");
-    x = ggml_relu(ctx, x);
-    
-    // RRDB trunk
-    struct ggml_tensor* trunk = x;
-    for (int i = 0; i < model.num_rrdb; i++) {
-        trunk = rrdb_block(ctx, trunk, i, model.tensors);
+// src/processing/graph/graph_dispatch.cpp  (abridged)
+struct ggml_cgraph *upscaler_build_model_graph_runtime(
+    struct upscaler_context *uctx, struct ggml_context *compute_ctx,
+    struct ggml_tensor *input_tensor, int out_H, int out_W,
+    upscaler_scale_mode mode, int batch_size)
+{
+    get_weight_infos().clear();
+    if (!uctx || !uctx->gguf_ctx || !uctx->model_ctx || !compute_ctx || !input_tensor)
+        return NULL;
+
+    struct ggml_cgraph *graph = NULL;
+    switch (uctx->model_type)
+    {
+    case UPSCALER_MODEL_REALESRGAN:
+        graph = build_realesrgan_graph_runtime(uctx, compute_ctx, input_tensor, out_H, out_W);
+        break;
+    // ... one case per model type ...
+    case UPSCALER_MODEL_CUSTOM:
+        graph = build_custom_graph_runtime(uctx, compute_ctx, input_tensor, out_H, out_W);
+        break;
+    default:
+        return NULL;
     }
-    
-    // Trunk residual
-    x = ggml_add(ctx, x, trunk);
-    
-    // Upsampling
-    for (int i = 0; i < model.upscale_factor / 2; i++) {
-        x = upsample_nearest(ctx, x, 2);  // or pixel_shuffle
-        x = conv2d(ctx, x, upconv_weight(i), upconv_bias(i));
-        x = ggml_leaky_relu(ctx, x, 0.2f);
-    }
-    
-    // Final layers
-    x = conv2d(ctx, x, "conv_hr.weight", "conv_hr.bias");
-    x = ggml_leaky_relu(ctx, x, 0.2f);
-    x = conv2d(ctx, x, "conv_last.weight", "conv_last.bias");
-    
-    return ggml_build_forward_expand(ctx, x);
+    return graph;
 }
 ```
 
-### RRDB Block
-```cpp
-struct ggml_tensor* rrdb_block(struct ggml_context* ctx, 
-                                struct ggml_tensor* input, 
-                                int block_idx,
-                                const TensorMap& tensors) {
-    char prefix[64];
-    snprintf(prefix, sizeof(prefix), "RRDB_trunk.%d.", block_idx);
-    
-    // RDB1
-    struct ggml_tensor* x = input;
-    for (int i = 0; i < 3; i++) {
-        char name[64];
-        snprintf(name, sizeof(name), "%sRDB%d.conv%d", prefix, 1, i+1);
-        x = conv2d(ctx, x, tensors[name + ".weight"], tensors[name + ".bias"]);
-        x = ggml_leaky_relu(ctx, x, 0.2f);
-        // Dense concat: concat along channel dim
-        x = ggml_concat(ctx, x, input, /*axis=*/3);
-    }
-    // Local residual scaling
-    x = ggml_scale(ctx, x, 0.2f);
-    x = ggml_add(ctx, x, input);
-    
-    // RDB2, RDB3 (similar)
-    // ...
-    
-    return x;
-}
+`upscaler_build_model_graph()` in the same file (`:48-75`) is the load-time
+support check: it returns `true` for every model type the runtime switch
+handles and `false` otherwise. It builds no graph.
+
+The interpolation fallback is a separate builder,
+`upscaler_build_interpolation_graph()` (`graph_dispatch.cpp:17-46`): it emits a
+single `ggml_interpolate` node (nearest/bilinear/bicubic, always
+`GGML_SCALE_FLAG_ALIGN_CORNERS`), names it `output` and marks it as a graph
+output. Unsupported architectures (e.g. SwinIR) and custom graphs whose shapes
+do not match fall back to it.
+
+---
+
+## Real-ESRGAN / ESRGAN Graph
+
+`build_realesrgan_graph_runtime()`
+(`src/processing/graph/archs/graph_realesrgan.cpp:148-273`) serves two
+checkpoint families that share `general.architecture = "realesrgan"`:
+
+- **SRVGG compact** checkpoints (`body.N` flat names, `body.66` present with
+  packed output channels) are delegated to the SRVGG builder.
+- **True RRDBNet** checkpoints (`RealESRGAN_x4plus`, ESRGAN x4) run the RRDB
+  dense-block graph modeled on BasicSR's `rrdbnet_arch.py`.
+
+`build_esrgan_graph_runtime()` forwards to the same function (see
+[ESRGAN Graph](#esrgan-graph)).
+
+### SRVGG compact path
+
+When `body.66.weight` exists and its output-channel count equals
+`output_channels * scale²`, the RRDB path is skipped and
+`build_srvgg_graph_runtime()` (`graph_srvgg.cpp:17-59`) builds the graph:
+
+```text
+x = input
+for layer in 0, 2, ..., 64:
+    w = weight("body.<layer>.weight")       # conv
+    b = bias("body.<layer>.bias")
+    a = prelu("body.<layer+1>.weight")      # learned PReLU slope
+    x = PReLU(conv(x, w) + b)               # fused epilogue on the CPU fast path
+x = conv(x, "body.66.weight", "body.66.bias")
+name(x, "output"); mark_output(x)
 ```
+
+The output-channel count is read from the tensors, handling the legacy
+non-reversed layout with the same heuristic as the loader
+(`legacy_transposed`). The pixel shuffle of the packed output and the
+nearest-neighbor input residual are **not** part of this graph; they happen in
+`upscaler_store_model_output()` (see [Pre/Post Processing](#prepost-processing)).
+
+### RRDB path
+
+Tensor names: `conv_first`, `body.{i}.rdb{1,2,3}.conv{1..5}`, `conv_body`,
+`conv_up1`, `conv_up2`, `conv_hr`, `conv_last`.
+
+Scales 4, 2 and 1 are supported. For scale 2 and 1 the input is
+pixel-unshuffled first (r=2 for scale 2, r=4 for scale 1), because the two
+nearest-neighbor 2× upsamples later in the graph always restore factor 4
+(BasicSR behavior; spatial dims must be divisible by r).
+
+```
+feat_in = (scale in {1,2}) ? pixel_unshuffle(input, r=4/2) : input
+feat    = conv(feat_in, "conv_first")
+trunk   = feat
+for i in 0..n_blocks-1:                      # n_blocks probed from tensor presence
+    trunk = rrdb(trunk, "body.<i>")
+feat    = feat + conv(trunk, "conv_body")
+feat    = conv(upsample_nearest_2x(feat), "conv_up1")   # leaky ReLU 0.2
+feat    = conv(upsample_nearest_2x(feat), "conv_up2")   # leaky ReLU 0.2
+feat    = conv(feat, "conv_hr")                         # leaky ReLU 0.2
+x       = conv(feat, "conv_last")
+name(x, "output"); mark_output(x)
+```
+
+`n_blocks` is **probed**, not fixed: the builder counts consecutive
+`body.<i>.rdb1.conv1.weight` tensors (`graph_realesrgan.cpp:178-194`) and fails
+with a message if none exist. Each named conv goes through `esrgan_conv()`,
+which uses `apply_conv2d_direct_fused()` (or the packed variant on
+CPU/AVX2/FMA when `IC >= 16`) with the activation fused into the epilogue.
+
+### Graph construction
+
+The builder is a chain of small static helpers, all in `graph_realesrgan.cpp`:
+
+| Helper | Role |
+|---|---|
+| `esrgan_conv()` | Fused conv + bias + activation; marks weights for upload-time packing on CPU/AVX2/FMA when `IC >= 16` |
+| `esrgan_named_conv()` | Looks up `<name>.weight` / `<name>.bias` and calls `esrgan_conv()`; returns `nullptr` when the weight is missing |
+| `esrgan_pixel_unshuffle()` | `PixelUnshuffle(r)` in ggml's `[W,H,C,N]` layout, channel order `c*r*r + dy*r + dx` |
+| `esrgan_rdb()` | One residual dense block (5 convs, dense concat, residual scaling 0.2) |
+| `esrgan_rrdb()` | Three RDBs with the outer residual: `x + 0.2 * rdb3(rdb2(rdb1(x)))` |
+
+The dispatch prologue decides which family runs:
+
+```cpp
+// src/processing/graph/archs/graph_realesrgan.cpp  (abridged)
+struct ggml_tensor *compact_final = ggml_get_tensor(uctx->model_ctx, "body.66.weight");
+if (compact_final) {
+    // oc lives in ne[3] (or ne[0] for legacy non-reversed checkpoints)
+    if (compact_oc == output_channels * scale_factor * scale_factor)
+        return build_srvgg_graph_runtime(uctx, ctx, input, out_H, out_W);
+}
+if (uctx->scale_factor != 4 && uctx->scale_factor != 2 && uctx->scale_factor != 1)
+    return NULL;                     // unsupported scale
+// probe n_blocks from "body.<i>.rdb1.conv1.weight"
+```
+
+Every tensor is created by name through `create_weight_tensor()` /
+`create_bias_tensor()`: the lookup is exact-name only, so a wrong name or shape
+is a hard failure (the builder returns `NULL`).
+
+### RRDB block
+
+```
+rrdb(x, base):                        # base = "body.<i>"
+    out = rdb(x, base + ".rdb1")
+    out = rdb(out, base + ".rdb2")
+    out = rdb(out, base + ".rdb3")
+    return x + 0.2 * out
+
+rdb(x, base):
+    x1 = leaky(conv(x,  base + ".conv1"), 0.2)
+    c2 = ggml_concat(x,  x1, dim=2)    # dense concat along the channel dim
+    x2 = leaky(conv(c2, base + ".conv2"), 0.2)
+    c3 = ggml_concat(c2, x2, dim=2)
+    x3 = leaky(conv(c3, base + ".conv3"), 0.2)
+    c4 = ggml_concat(c3, x3, dim=2)
+    x4 = leaky(conv(c4, base + ".conv4"), 0.2)
+    c5 = ggml_concat(c4, x4, dim=2)
+    x5 = conv(c5, base + ".conv5")     # no activation
+    return x + 0.2 * x5
+```
+
+Concatenation is `ggml_concat(..., 2)`: ggml's layout is `[W,H,C,N]`, so
+channels are dimension 2 (not 3 as an NHWC description would suggest).
 
 ---
 
 ## ESRGAN Graph
 
-Similar to Real-ESRGAN but with:
-- Different RRDB configuration
-- Often 16-23 RRDB blocks
-- Pixel shuffle upsampling
+`build_esrgan_graph_runtime()` (`graph_realesrgan.cpp:276-281`) just forwards
+to `build_realesrgan_graph_runtime()`: the `esrgan` architecture string selects
+the same graph as `realesrgan`, including the SRVGG-compact delegation and the
+probed RRDB path.
 
 ---
 
 ## Waifu2x Graph
 
+`build_waifu2x_graph_runtime()` (`graph_waifu2x.cpp:5-70`).
+
 ### Architecture
 ```
-Input → Conv → ResBlock × N → Upsample (if needed) → Conv → Output
+Input → Conv (leaky 0.2) → 16 × ResBlock → [bicubic × scale → Upconv] → Conv → Output
 ```
 
-### Noise Reduction Variants
-- **noise0**: No denoising, only scale
-- **noise1/2/3**: Increasing denoising strength
+If `input.weight` / `input.bias` are missing, the builder returns the bicubic
+interpolation fallback graph.
 
 ### Graph Building
-```cpp
-Graph build_waifu2x_graph(const Model& model) {
-    struct ggml_context* ctx = model.ggml_ctx;
-    
-    struct ggml_tensor* input = ggml_new_tensor_4d(...);
-    
-    // Initial conv
-    struct ggml_tensor* x = conv2d(ctx, input, "input.weight", "input.bias");
-    
-    // Residual blocks
-    for (int i = 0; i < model.num_blocks; i++) {
-        x = resblock(ctx, x, i, model.tensors);
-    }
-    
-    // Upsampling (if scale > 1)
-    if (model.scale_factor > 1) {
-        x = upsample_bilinear(ctx, x, model.scale_factor);
-        x = conv2d(ctx, x, "upconv.weight", "upconv.bias");
-    }
-    
-    // Output conv
-    x = conv2d(ctx, x, "output.weight", "output.bias");
-    
-    return ggml_build_forward_expand(ctx, x);
-}
+```text
+x = leaky(conv(input, "input.weight", "input.bias"), 0.2)
+for i in 0..15:
+    res = leaky(conv(x,   "resblock.<i>.weight",   "resblock.<i>.bias"),   0.2)
+    res =       conv(res, "resblock.<i>.1.weight", "resblock.<i>.1.bias")      # no activation
+    x   = x + res
+if scale_factor > 1:
+    x = ggml_interpolate(x, W*scale, H*scale, C, N, BICUBIC | ALIGN_CORNERS)
+    x = conv(x, "upconv.weight", "upconv.bias")
+x = conv(x, "output.weight", "output.bias")
+name(x, "output"); mark_output(x)
 ```
+
+The block count is fixed at 16 in the builder. Upsampling is
+`ggml_interpolate` with `GGML_SCALE_MODE_BICUBIC |
+GGML_SCALE_FLAG_ALIGN_CORNERS` (not bilinear). There is no noise-level branch:
+the noise0..3 checkpoints share this same graph shape and differ only in the
+trained weights.
 
 ---
 
 ## SwinIR Graph
 
-### Architecture
-```
-Input → Patch Embed → Swin Transformer Layers → Patch Unembed → Output
-```
-
-### Key Components
-1. **Patch Embedding**: Conv 3×3, stride=1
-2. **Swin Transformer Layers** (6-9):
-   - Windowed Self-Attention
-   - Cross-Window Attention (shifted)
-   - MLP
-   - LayerNorm
-3. **Patch Unembedding**: Pixel shuffle
-4. **Final Conv**
-
-### Graph Building Challenges
-- **Dynamic shapes**: Window attention requires runtime shape info
-- **Memory**: Attention matrices O(N²) per window
-- **Solution**: Pre-compute attention masks, use fused kernels
+**Not implemented as a transformer graph.** `build_swinir_graph_runtime()`
+(`graph_swinir.cpp:4-7`) ignores the context and returns the bicubic
+interpolation fallback graph:
 
 ```cpp
-Graph build_swinir_graph(const Model& model) {
-    // More complex due to attention
-    // Uses custom GGML ops for window attention
-    struct ggml_tensor* input = ggml_new_tensor_4d(...);
-    
-    // Patch embedding
-    struct ggml_tensor* x = conv2d(ctx, input, "patch_embed.weight", "patch_embed.bias");
-    x = ggml_reshape_4d(ctx, x, /*patch_grid_h*/, /*patch_grid_w*/, embed_dim, batch);
-    
-    // Transformer layers
-    for (int layer = 0; layer < model.num_layers; layer++) {
-        x = swin_transformer_layer(ctx, x, layer, model.tensors);
-    }
-    
-    // Patch unembedding
-    x = ggml_reshape_4d(ctx, x, /*H*/, /*W*/, /*C*/, batch);
-    x = pixel_shuffle(ctx, x, model.scale_factor);
-    
-    // Final conv
-    x = conv2d(ctx, x, "final.weight", "final.bias");
-    
-    return ggml_build_forward_expand(ctx, x);
+struct ggml_cgraph *build_swinir_graph_runtime(struct upscaler_context *uctx,
+                                               struct ggml_context *ctx,
+                                               struct ggml_tensor *input,
+                                               int out_H, int out_W)
+{
+    (void)uctx;
+    return upscaler_build_interpolation_graph(ctx, input, out_H, out_W,
+                                              UPSCALER_SCALE_MODE_BICUBIC);
 }
 ```
+
+A checkpoint labeled `swinir` is therefore resized with bicubic interpolation:
+no patch embedding, window attention or MLP is executed.
 
 ---
 
 ## Custom Graph
 
-For unrecognized architectures, builds a generic sequential graph:
+For unrecognized architectures, `build_custom_graph_runtime()`
+(`graph_custom.cpp:14-52`) treats the model as a generic sequential stack of
+convolutions:
 
-```cpp
-Graph build_custom_graph(const Model& model) {
-    struct ggml_context* ctx = model.ggml_ctx;
-    
-    struct ggml_tensor* x = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 
-                                                in_w, in_h, in_ch, batch);
-    
-    // Sort tensors by name (assumes sequential naming)
-    std::vector<std::string> layer_names = model.get_sorted_layer_names();
-    
-    for (const auto& name : layer_names) {
-        if (ends_with(name, ".weight")) {
-            std::string base = name.substr(0, name.size() - 7);
-            auto weight = model.tensors[name];
-            auto bias = model.tensors[base + ".bias"];
-            
-            // Detect layer type from shape
-            if (is_conv2d(weight)) {
-                x = conv2d(ctx, x, weight, bias);
-            } else if (is_linear(weight)) {
-                x = ggml_reshape_2d(ctx, x, -1, in_features);
-                x = ggml_mul_mat(ctx, weight, x);
-                if (bias) x = ggml_add(ctx, x, bias);
-            } else if (is_activation(name)) {
-                x = apply_activation(ctx, x, name);
-            }
-        }
-    }
-    
-    return ggml_build_forward_expand(ctx, x);
-}
+```text
+weight_names = [ every tensor name in gguf_ctx containing ".weight" ]
+sort(weight_names)                    # lexicographic order defines the chain
+
+x = input
+for name in weight_names:
+    w = weight(name)
+    if not w: continue
+    if w->ne[2] != x->ne[2]:           # channels incompatible with current input
+        clear weight infos
+        return bicubic_interpolation_graph(input, out_H, out_W)
+
+    b = bias(name without ".weight" + ".bias")
+    x = conv + bias + leaky_relu(x, 0.2)      # apply_conv2d_direct_fused
+
+if x is not (out_W, out_H, output_channels):
+    clear weight infos
+    return bicubic_interpolation_graph(input, out_H, out_W)
+
+name(x, "output"); mark_output(x)
 ```
+
+There is no layer-type inference: every `.weight` is applied as a same-size
+stride-1 convolution (`pad = K/2`) with an optional matching `.bias`, and the
+only activation is leaky ReLU with slope 0.2. Tensor order is the sorted GGUF
+name order, nothing else. Any shape mismatch falls back to interpolation
+instead of failing.
 
 ---
 
-## Pre/Post Processing Nodes
+## Pre/Post Processing
 
-### Input Processing
-```cpp
-struct ggml_tensor* preprocess_input(struct ggml_context* ctx,
-                                      struct ggml_tensor* input,
-                                      const ProcessOptions& opts) {
-    // 1. Type conversion
-    if (opts.input_dtype == UPSCALER_DTYPE_UINT8) {
-        input = ggml_scale(ctx, input, 1.0f / 255.0f);
-    } else if (opts.input_dtype == UPSCALER_DTYPE_FLOAT16) {
-        input = ggml_fp16_to_fp32(ctx, input);
-    }
-    
-    // 2. Resize to model input size (if needed)
-    if (input_dims != model_input_dims) {
-        input = ggml_resize(ctx, input, 
-                           model_input_w, model_input_h,
-                           scale_mode_to_ggml(opts.scale_mode));
-    }
-    
-    return input;
-}
-```
+Pre/post processing is **not** part of the GGML graph: the graph only computes
+the model itself. Everything around it is host-side C++ in
+`src/processing/pipeline/convert.cpp`, driven from `process_api.cpp`.
 
-### Output Processing
-```cpp
-struct ggml_tensor* postprocess_output(struct ggml_context* ctx,
-                                        struct ggml_tensor* output,
-                                        const ProcessOptions& opts) {
-    // 1. Resize to target output size (if needed)
-    if (output_dims != target_output_dims) {
-        output = ggml_resize(ctx, output,
-                            target_w, target_h,
-                            scale_mode_to_ggml(opts.scale_mode));
-    }
-    
-    // 2. Type conversion
-    if (opts.output_dtype == UPSCALER_DTYPE_UINT8) {
-        output = ggml_clamp(ctx, output, 0.0f, 1.0f);
-        output = ggml_scale(ctx, output, 255.0f);
-        output = ggml_fp32_to_fp16(ctx, output); // Actually: custom fp32_to_uint8
-    } else if (opts.output_dtype == UPSCALER_DTYPE_FLOAT16) {
-        output = ggml_fp32_to_fp16(ctx, output);
-    }
-    
-    return output;
-}
-```
+### Input
+
+1. Typed input is converted to F32 on the host by
+   `upscaler_convert_input_to_float32()` (`convert.cpp:277`) — per band on the
+   banded I/O path, on the full frame on the legacy path.
+2. The NHWC host layout is converted to ggml's layout with
+   `upscaler_nhwc_to_ggml()` (`convert.cpp:64`) and uploaded with
+   `ggml_backend_tensor_set()` into the graph's `input` tensor.
+
+### Output
+
+1. The graph output is downloaded with `ggml_backend_tensor_get()`.
+2. `upscaler_store_model_output()` (`convert.cpp:109-167`) does the model-side
+   post-processing. When the graph produced `C * scale²` packed channels it
+   performs the pixel shuffle and adds the global input residual
+   (`output[...] = model_output[...] + input[...]`); when the graph already
+   produced final-resolution output it only converts the ggml layout back to
+   NHWC (`upscaler_ggml_to_nhwc()`, `convert.cpp:86`). The banded variant is
+   `upscaler_store_model_output_band()` (`convert.cpp:170`).
+3. Typed output is converted from F32 on the host by
+   `upscaler_convert_output_from_float32()` (`convert.cpp:341`), which clamps
+   and rounds for UINT8.
+
+### Resize
+
+There is no `ggml_resize` node. Spatial resizing exists only as
+`ggml_interpolate` inside specific builders: the interpolation fallback graph
+(nearest/bilinear/bicubic + `ALIGN_CORNERS`), Waifu2x's upconv step and SRCNN's
+upsampling step. An explicit output size (`out_H`/`out_W`) adds no resize node
+either; it changes the graph's expected output shape and
+`upscaler_store_model_output()` validates it.
 
 ---
 
 ## Graph Optimization
 
 ### Constant Folding
+
+There is no generic constant-folding or graph-rewriting pass (no
+`optimize_graph()`). The one build-time fold is architecture-specific: the DAT
+builder folds BatchNorm into the preceding convolution
+(`dat_fold_bn_into_conv()`, `graph_dat_ops.cpp:158-224`):
+
+```
+BN(W*x + b) = (W * s) * x + ((b - mean) * s + beta),   s_c = gamma_c / sqrt(var_c + eps)
+```
+
+The folded weights and biases ride the existing `constant_data` upload path.
+When the fold is not applicable the builder falls back to conv plus a separate
+`dat_batch_norm` node.
+
+### Memory Planning
+
+GGML's graph allocator plans buffer reuse across nodes:
+
 ```cpp
-// Pre-compute constant operations at build time
-void optimize_graph(struct ggml_cgraph* graph) {
-    for (int i = 0; i < graph->n_nodes; i++) {
-        struct ggml_tensor* node = graph->nodes[i];
-        
-        // Fold: scale(add(x, const)) → add(scale(x), scale(const))
-        if (node->op == GGML_OP_SCALE) {
-            struct ggml_tensor* src = node->src[0];
-            if (src->op == GGML_OP_ADD && is_constant(src->src[1])) {
-                // Fold constants
-            }
-        }
-    }
+ctx->allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));
+ggml_gallocr_alloc_graph(ctx->allocr, gf);
+```
+
+Tiling probes a candidate tile size without keeping the allocation:
+
+```cpp
+if (ggml_gallocr_reserve(allocr, graph))          // src/processing/pipeline/tiling.cpp
+{
+    size_t mem_bytes = ggml_gallocr_get_buffer_size(allocr, 0);
+    // plus input/output IO overhead
 }
 ```
 
-### Memory Planning
-```cpp
-// GGML allocator plans memory reuse
-struct ggml_gallocr* allocator = ggml_gallocr_new(ggml_backend_get_default());
-ggml_gallocr_reserve(allocator, graph);
-ggml_gallocr_alloc(allocator, graph);
-
-// Result: Minimal peak memory, buffer reuse across nodes
-```
-
 ### Backend-Specific Optimization
-```cpp
-// Vulkan: Record command buffer once, replay
-// CUDA: Graph capture (cudaGraph)
-// Metal: Argument buffers for fast binding
-```
+
+There is no backend graph capture (no `cudaGraph`, Vulkan command-buffer
+replay or Metal argument-buffer path) in this library: the graph is submitted
+with `ggml_backend_graph_compute()`. Backend-specific behavior lives in the
+custom convolution ops instead (see "Convolution kernels per architecture" in
+[models.md](../guides/models.md)).
 
 ---
 
 ## Tiling Integration
 
-For tiled processing, a graph is built per tile size and reused. If a reused
-graph produces non-finite output, the affected tile is retried through the
-standard fresh-graph path.
+For tiled processing, a tile graph is prepared per tile size and cached on the
+context (`tile_graph.cpp`, keyed by `(N, src_w, src_h, C, scale, mode, effective
+batch)`, 4-entry LRU). If a reused graph produces non-finite output, the
+affected tile is retried through the standard fresh-graph path
+(`UPSCALER_SKIP_FINITE_CHECK=1` opts out of the scan).
 
 ```cpp
-// Build graph for single tile
-Graph tile_graph = build_graph_for_tile_size(model, tile_w, tile_h);
+// Returns an already prepared graph for this tile shape, or builds one.
+struct upscaler_tile_graph *tg = upscaler_tile_graph_cache_get_or_prepare(
+    ctx, N, src_h, src_w, C, scale, mode, batch_size);
 
 // For each tile:
 for (tile : tiles) {
-    // 1. Copy tile input to graph input tensor
-    // 2. Execute graph
-    // 3. Copy graph output to tile output
-    // 4. Blend with neighbors (CPU or GPU)
+    // 1. Copy tile input into tg->graph's input tensor
+    // 2. Submit compute (async when the backend supports it)
+    // 3. Wait and download the tile output
+    // 4. Feather-blend with already-stitched neighbours
 }
 ```
 
@@ -400,77 +468,98 @@ for (tile : tiles) {
 
 ## Error Handling
 
+Graph builders neither throw nor return a wrapper struct: they return
+`struct ggml_cgraph *` or `NULL`. Errors reach the caller through the
+thread-local error state set by `upscaler_set_error()`
+(`src/core/context_lifecycle.cpp:11-18`). The public processing functions
+return an `int` error code (an `upscaler_error_code` value), and
+`upscaler_get_last_error()` / `upscaler_get_last_error_message()` expose it.
+
 ```cpp
-Graph build_graph(const Model& model) {
-    struct ggml_context* ctx = ggml_init({.mem_size = model.ggml_mem_size});
-    if (!ctx) {
-        throw UpscalerError("Failed to create GGML context", 
-                           UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED);
-    }
-    
-    try {
-        struct ggml_tensor* output = build_architecture_graph(ctx, model);
-        
-        struct ggml_cgraph* graph = ggml_build_forward_expand(ctx, output);
-        if (!graph) {
-            throw UpscalerError("Graph build failed", 
-                               UPSCALER_ERROR_GRAPH_BUILD_FAILED);
-        }
-        
-        // Allocate
-        if (ggml_gallocr_alloc(graph_allocator, graph) != 0) {
-            throw UpscalerError("Graph allocation failed",
-                               UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED);
-        }
-        
-        return Graph{graph, ctx, allocator};
-    } catch (...) {
-        ggml_free(ctx);
-        throw;
-    }
+// src/processing/pipeline/process_api.cpp  (abridged)
+input_tensor = ggml_new_tensor_4d(ctx->compute_ctx, GGML_TYPE_F32, W, H, C, N);
+ggml_set_name(input_tensor, "input");
+ggml_set_input(input_tensor);
+
+gf = upscaler_build_model_graph_runtime(ctx, ctx->compute_ctx, input_tensor,
+                                        out_H, out_W, mode, 1);
+if (!gf)
+{
+    upscaler_clear_pending_weight_infos();
+    upscaler_set_error(UPSCALER_ERROR_GRAPH_BUILD_FAILED,
+                       "Failed to build graph for the loaded model");
+    return UPSCALER_ERROR_GRAPH_BUILD_FAILED;
+}
+
+if (!ctx->allocr)
+    ctx->allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));
+if (!ctx->allocr || !ggml_gallocr_alloc_graph(ctx->allocr, gf))
+{
+    upscaler_clear_pending_weight_infos();
+    upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
+                       "Failed to allocate model graph");
+    return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
 }
 ```
+
+Individual builders print specific reasons to stderr before returning `NULL`
+(unsupported scale, missing RRDB blocks, incompatible custom tensor, …); the
+dispatch layer turns the `NULL` into the generic
+`UPSCALER_ERROR_GRAPH_BUILD_FAILED` above.
 
 ---
 
 ## Extending with New Architectures
 
-1. Add model type enum
-2. Implement `build_{arch}_graph()` in `graph_factory.cpp`
-3. Register in factory switch
-4. Add tensor name patterns to model loader
-5. Test with sample GGUF
+The authoritative checklist is in `AGENTS.md` ("Adding a new architecture").
+In short:
+
+1. Append the enum to `upscaler_model_type` (`include/upscaler.h`).
+2. Add the `strcmp` branch in `upscaler_detect_model_type()`
+   (`src/core/model_info.cpp`) and the name/print switches in
+   `src/core/common_utils.cpp`.
+3. Write `src/processing/graph/archs/graph_<name>.cpp`, declare it in
+   `graph/graph_builders.h`, add it to `GRAPH_ARCHS` in the root
+   `CMakeLists.txt`.
+4. Register it in **both** switches of `graph_dispatch.cpp`:
+   `upscaler_build_model_graph()` (load-time support check) and
+   `upscaler_build_model_graph_runtime()` (dispatch).
+5. Mirror the enum in the Python bindings (ctypes `enums.py`,
+   `enums.hpp`/`enums.cpp`, both `.pyi` stubs).
+6. Add the architecture to `scripts/convert_model.py` (`ARCHITECTURE_MAP`)
+   and to the table in [models.md](../guides/models.md).
+7. Add a test guarded by `pytest.skip` when the GGUF is absent.
+
+Detection is metadata-only: there are no tensor-name patterns to register in
+the model loader.
 
 ---
 
 ## Debugging Graphs
 
-```cpp
-// Print graph structure
-void print_graph(const struct ggml_cgraph* graph) {
+The repository has no `print_graph()` / `export_graph_dot()` helpers. The
+real debugging facilities are environment variables:
+
+| Variable | Effect |
+|---|---|
+| `UPSCALER_PROFILE=1` | Per-stage timings (graph build, gallocr, weight upload, compute, download, stitch) |
+| `UPSCALER_DAT_DEBUG=1` | DAT intermediate dumps |
+| `UPSCALER_TILING_DEBUG=1` | Tile grid / graph cache decisions |
+| `UPSCALER_SKIP_FINITE_CHECK=1` | Skips the non-finite tile scan |
+
+To inspect a graph, the vendored ggml already provides
+`ggml_graph_print(const struct ggml_cgraph *)` and `ggml_op_name()`; call them
+on the pointer returned by a builder. The snippet below is **illustrative**
+(it does not exist in the repository and is not compiled):
+
+```c
+// illustrative only - not part of the repository
+void print_graph(const struct ggml_cgraph *graph) {
     for (int i = 0; i < graph->n_nodes; i++) {
-        struct ggml_tensor* n = graph->nodes[i];
-        printf("[%3d] %s %s [%s]\n", i, 
+        struct ggml_tensor *n = graph->nodes[i];
+        printf("[%3d] %s %s [%s]\n", i,
                ggml_op_name(n->op), n->name,
                ggml_type_name(n->type));
     }
-}
-
-// Visualize with GraphViz
-void export_graph_dot(const struct ggml_cgraph* graph, const char* path) {
-    FILE* f = fopen(path, "w");
-    fprintf(f, "digraph G {\n");
-    for (int i = 0; i < graph->n_nodes; i++) {
-        struct ggml_tensor* n = graph->nodes[i];
-        fprintf(f, "  n%d [label=\"%s\\n%s\"];\n", i, ggml_op_name(n->op), n->name);
-        for (int j = 0; j < GGML_MAX_SRC; j++) {
-            if (n->src[j]) {
-                // Find source index
-                fprintf(f, "  n%d -> n%d;\n", src_idx, i);
-            }
-        }
-    }
-    fprintf(f, "}\n");
-    fclose(f);
 }
 ```

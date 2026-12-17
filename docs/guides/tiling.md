@@ -79,10 +79,10 @@ ctx.process_with_options(input_data, N, H, W, C, output_data, options.to_c_optio
 
 | Image Size | Recommended Tile | Memory (4×, float32, 3ch) |
 |------------|-----------------|---------------------------|
-| < 1 MP | 512×512 | ~12 MB/tile |
-| 1-4 MP | 512×512 | ~12 MB/tile |
-| 4-16 MP | 1024×1024 | ~48 MB/tile |
-| > 16 MP | 1024×1024 or 2048×2048 | 48-192 MB/tile |
+| < 1 MP | 512×512 | ~48 MiB/tile |
+| 1-4 MP | 512×512 | ~48 MiB/tile |
+| 4-16 MP | 1024×1024 | ~192 MiB/tile |
+| > 16 MP | 1024×1024 or 2048×2048 | 192-768 MiB/tile |
 
 **Rule of thumb**: Tile should fit in GPU memory with 2-3x headroom.
 
@@ -98,7 +98,7 @@ def calculate_tile_size(gpu_memory_mb, scale=4, channels=3, dtype_bytes=4, safet
     return (tile_size // 64) * 64
 
 # Example: 8GB GPU, 4x scale
-tile = calculate_tile_size(8192, scale=4)  # Returns ~1024
+tile = calculate_tile_size(8192, scale=4)  # Returns ~3648
 ```
 
 ### Overlap
@@ -173,9 +173,9 @@ def upscale_large_image(input_path, output_path, model_path,
     
     with upscaler.Context() as ctx:
         ctx.load_model(model_path, backend=backend)
-        scale = ctx.get_scale_factor()
-        
-        print(f"Model: {ctx.get_model_type()}, Scale: {scale}x")
+        scale = ctx.scale_factor  # pybind11: ctx.get_scale_factor()
+
+        print(f"Model: {ctx.model_type_name}, Scale: {scale}x")  # pybind11: get_model_type_name()
         print(f"Tiling: {tile_size}x{tile_size}, overlap={overlap}")
         print(f"Output will be: {w*scale}x{h*scale}")
         
@@ -229,9 +229,9 @@ def estimate_memory(width, height, scale, tile_w, tile_h, overlap, batch_size, d
 estimate_memory(3840, 2160, 4, 512, 512, 32, 1)
 # Output:
 # Tiles: 8 x 5 = 40
-# Per tile: 36.0 MB
-# Peak (batch=1): 36.0 MB
-# Total processing: 1440.0 MB
+# Per tile: 63.0 MB
+# Peak (batch=1): 63.0 MB
+# Total processing: 2520.0 MB
 ```
 
 ---
@@ -367,24 +367,12 @@ The async pipeline overlaps CPU (input prep, stitching) with GPU (compute) using
 
 ## Shared Weight Arena (Automatic)
 
-Weights live in a per-context **shared weight arena**
-(`src/processing/graph/weight_loading.cpp`): one deduplicated,
-uploaded-once backend copy of every weight payload per context. Each graph
-*binds* its weight tensors into arena slots instead of owning (and
-re-uploading) its own weight buffer, so different tile sizes reuse the same
-uploaded weights.
+Weights live in a per-context **shared weight arena**: one deduplicated,
+uploaded-once backend copy of every weight payload, reused by every tile graph
+instead of re-uploaded per graph build. It is active by default;
+`UPSCALER_SHARED_WEIGHTS=0` restores the old per-graph weight buffers.
 
-```python
-with upscaler.Context() as ctx:
-    ctx.load_model("realesrgan-x4.gguf")  # shared arena active by default
-
-    output = ctx.upscale_with_options(large_img, tiling=tiling)
-```
-
-Profiling shows `weight_upload=0.00` during tiling when the arena is hit —
-that means the weights were already uploaded once, *not* that they were
-uploaded at load time. Set `UPSCALER_SHARED_WEIGHTS=0` to restore the old
-per-graph buffers (a full upload per graph build).
+See [Memory Management → Shared Weight Arena](../architecture/memory.md#shared-weight-arena).
 
 ---
 
@@ -428,9 +416,9 @@ def should_use_tiling(width, height, scale, gpu_memory_mb=8192):
     return required_mb > gpu_memory_mb * 0.7  # 70% threshold
 
 # Examples:
-print(should_use_tiling(1920, 1080, 4, 8192))   # False (1080p 4x = 45 MB)
-print(should_use_tiling(3840, 2160, 4, 8192))   # True  (4K 4x = 180 MB)
-print(should_use_tiling(7680, 4320, 4, 24576))  # True  (8K 4x = 720 MB)
+print(should_use_tiling(1920, 1080, 4, 8192))   # False (1080p 4x = 380 MB output, ~1.1 GB required)
+print(should_use_tiling(3840, 2160, 4, 8192))   # False (4K 4x = 1519 MB output, ~4.5 GB required < 5.6 GB threshold)
+print(should_use_tiling(7680, 4320, 4, 24576))  # True  (8K 4x = 6075 MB output, ~17.8 GB required > 16.8 GB threshold)
 ```
 
 ---
@@ -443,14 +431,12 @@ print(should_use_tiling(7680, 4320, 4, 24576))  # True  (8K 4x = 720 MB)
 | `tile_height` | 512 | 256-2048 | Multiple of 64 preferred |
 | `tile_overlap` | 32 | 16-128 | ≥ receptive field / scale |
 | `batch_size` | 1 | 1-4 | Limited by GPU memory |
-| `pipeline_depth` | 2 | 1-4 | Async pipeline slots. Precedence: explicit option > `UPSCALER_PIPELINE_DEPTH` env > auto-suggested > 2 |
+| `pipeline_depth` | 2 | 1-4 | Async pipeline slots. Precedence: explicit option > `UPSCALER_PIPELINE_DEPTH` env > auto-suggested > 2. Python `TilingConfig` and the C `upscaler_tiling_config` expose it; the C++ `TilingConfig` does not, so in C++ set it via `upscaler_tiling_config` or the env var |
 
 **Start with defaults** (512×512, overlap 32, batch 1) and adjust based on your GPU memory and image sizes.
 
-Relevant environment variables (see [Configuration](configuration.md)):
-`UPSCALER_TILE_GRAPH_CACHE_BYTES` (tile-graph cache cap, default 512 MiB, `0`
-disables), `UPSCALER_SHARED_WEIGHTS=0` (per-graph weight buffers instead of
-the shared arena), `UPSCALER_BANDED_IO=0` (full-frame host IO in the
-non-tiled path), `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile
-non-finite scan + retry when stitching), and `UPSCALER_FEATHER=0` (legacy
-hard midpoint crop instead of feather blending).
+Relevant environment variables (`UPSCALER_TILE_GRAPH_CACHE_BYTES`,
+`UPSCALER_SHARED_WEIGHTS`, `UPSCALER_BANDED_IO`, `UPSCALER_SKIP_FINITE_CHECK`,
+`UPSCALER_FEATHER`, `UPSCALER_TILING_PERF_PROBE`, `UPSCALER_TILING_DEBUG`,
+`UPSCALER_PIPELINE_DEPTH`) are documented in
+[Configuration](configuration.md#environment-variables).

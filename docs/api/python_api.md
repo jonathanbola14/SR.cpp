@@ -58,7 +58,8 @@ upscaler.ModelType.REALPLKSR     # 13
 upscaler.ModelType.CUSTOM        # 100
 
 # Get name
-upscaler.model_type_name(upscaler.ModelType.REALESRGAN)  # "REALESRGAN"
+upscaler.model_type_name(upscaler.ModelType.REALESRGAN)  # ctypes: "REALESRGAN"
+                                                        # pybind11: "Real-ESRGAN" (C API)
 ```
 
 ### ScaleMode
@@ -129,7 +130,7 @@ class Context:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.close()
     
-    def load_model(self, model_path: str,
+    def load_model(self, model_path: Union[str, Path, bytes],
                    backend: BackendType = BackendType.AUTO,
                    device_id: int = -1) -> bool:
         """Load model from file. Returns True on success."""
@@ -252,13 +253,17 @@ Under the default ctypes binding, write `ctx.scale_factor`, **not**
 ```python
 ctx.suggest_tiling(width, height, scale_mode=upscaler.ScaleMode.BICUBIC)  # -> TilingConfig
 
-ctx = upscaler.Context.from_config(config)  # classmethod: UpscalerConfig -> Context
+ctx = upscaler.Context.from_config(config)  # ctypes: classmethod, UpscalerConfig -> Context
+# pybind11: module-level function instead, no config object:
+#   ctx = upscaler.from_config(log_level=2, num_threads=0, backend_type=..., device_id=-1)
 ```
 
 `suggest_tiling` probes device memory and returns a `TilingConfig`
 (including `pipeline_depth`) sized for the image; pass it as
-`tiling=` to `upscale_with_options`. `Context.from_config(config)`
-builds a context from an `UpscalerConfig` object.
+`tiling=` to `upscale_with_options`. Under ctypes,
+`Context.from_config(config)` builds a context from an `UpscalerConfig`
+object; under pybind11 the same job is done by the module-level
+`upscaler.from_config(...)` taking individual settings.
 
 ---
 
@@ -342,18 +347,51 @@ class DeviceInfo:
 
 ### `upscale_image`
 ```python
-def upscale_image(model_path: str, input_img: np.ndarray,
+# ctypes (default):
+def upscale_image(model_path: Union[str, Path], image: np.ndarray,
+                  scale_mode: ScaleMode = ScaleMode.BICUBIC,
+                  out_shape: Optional[tuple[int, int]] = None,
+                  lib_path: Optional[str] = None,
                   backend: BackendType = BackendType.AUTO,
                   device_id: int = -1) -> np.ndarray:
     """
     One-shot upscale: load model, process, return result.
     Creates temporary context internally.
     """
+
+# pybind11: same signature minus lib_path
+def upscale_image(model_path: Union[str, Path], image: np.ndarray,
+                  scale_mode: ScaleMode = ScaleMode.BICUBIC,
+                  out_shape: Optional[tuple[int, int]] = None,
+                  backend: BackendType = BackendType.AUTO,
+                  device_id: int = -1) -> np.ndarray: ...
 ```
 
 ### `upscale_image_with_options`
 ```python
-def upscale_image_with_options(model_path: str, input_img: np.ndarray,
+# ctypes (default): explicit keyword arguments
+def upscale_image_with_options(
+    model_path: Union[str, Path], image: np.ndarray,
+    scale_mode: ScaleMode = ScaleMode.BICUBIC,
+    input_dtype: DataType = DataType.FLOAT32,
+    output_dtype: DataType = DataType.FLOAT32,
+    tiling: Optional[TilingConfig] = None,
+    progress_callback: Optional[Callable[[float], bool]] = None,
+    out_shape: Optional[tuple[int, int]] = None,
+    lib_path: Optional[str] = None,
+    backend: BackendType = BackendType.AUTO,
+    device_id: int = -1,
+    *,
+    blend_model: Optional[Union[str, Path, bytes]] = None,
+    blend_context: Optional[Any] = None,
+    blend_weight: float = 0.2,
+    blend_backend: Optional[BackendType] = None,
+    blend_device_id: Optional[int] = None,
+    blend_mode: str = "linear"
+) -> np.ndarray: ...
+
+# pybind11: takes a ProcessOptions object instead
+def upscale_image_with_options(model_path: Union[str, Path], image: np.ndarray,
                                options: ProcessOptions,
                                backend: BackendType = BackendType.AUTO,
                                device_id: int = -1) -> np.ndarray:
@@ -362,13 +400,18 @@ def upscale_image_with_options(model_path: str, input_img: np.ndarray,
 
 ### `upscale_file` (requires Pillow)
 ```python
-def upscale_file(model_path: str, input_path: str, output_path: str,
+def upscale_file(model_path: Union[str, Path], input_path: Union[str, Path],
+                 output_path: Union[str, Path],
+                 scale_mode: ScaleMode = ScaleMode.BICUBIC,
+                 lib_path: Optional[str] = None,
                  backend: BackendType = BackendType.AUTO,
                  device_id: int = -1,
-                 **kwargs) -> None:
+                 *,
+                 blend_model: Optional[Union[str, Path, bytes]] = None,
+                 blend_weight: float = 0.2,
+                 blend_mode: str = "linear") -> np.ndarray:
     """
-    Load image file, upscale, save to file.
-    kwargs passed to ProcessOptions (tiling, scale_mode, etc.)
+    Load image file, upscale, save to file, and return the upscaled array.
     """
 ```
 
@@ -386,14 +429,18 @@ upscaler.set_log_level(3)  # 0=none, 1=error, 2=warn, 3=info, 4=debug
 
 # Version
 upscaler.version()       # -> "0.2.0"
-upscaler.version_info()  # -> {"major": 0, "minor": 2, "patch": 0}
+upscaler.version_info()  # -> (0, 2, 0)  (major, minor, patch)
 
-# String helpers
-upscaler.model_type_name(ModelType.REALESRGAN)     # -> "REALESRGAN"
-upscaler.backend_type_name(BackendType.VULKAN)     # -> "VULKAN"
-upscaler.scale_mode_name(ScaleMode.BICUBIC)        # -> "BICUBIC"
-upscaler.dtype_name(DataType.FLOAT32)              # -> "FLOAT32"
-upscaler.error_code_name(ErrorCode.MODEL_LOAD_FAILED)  # -> "MODEL_LOAD_FAILED"
+# String helpers -- the two bindings differ in casing:
+#   ctypes   uses the Python enum names ("REALESRGAN")
+#   pybind11 uses the C API labels   ("Real-ESRGAN")
+upscaler.model_type_name(ModelType.REALESRGAN)     # -> ctypes "REALESRGAN" / pybind11 "Real-ESRGAN"
+upscaler.backend_type_name(BackendType.VULKAN)     # -> ctypes "VULKAN" / pybind11 "Vulkan"
+upscaler.scale_mode_name(ScaleMode.BICUBIC)        # -> ctypes "BICUBIC" / pybind11 "Bicubic"
+upscaler.dtype_name(DataType.FLOAT32)              # -> ctypes "FLOAT32" / pybind11 "float32"
+upscaler.error_code_name(ErrorCode.MODEL_LOAD_FAILED)
+                                                  # -> ctypes "MODEL_LOAD_FAILED"
+                                                  #    pybind11 "ModelLoadFailed"
 ```
 
 ---
@@ -403,13 +450,39 @@ upscaler.error_code_name(ErrorCode.MODEL_LOAD_FAILED)  # -> "MODEL_LOAD_FAILED"
 ### UpscalerError
 ```python
 class UpscalerError(Exception):
-    def __init__(self, message: str, code: ErrorCode = ErrorCode.UNKNOWN):
-        self.message = message
+    def __init__(self, message: str, code: int = ErrorCode.NULL_POINTER,
+                 context: Optional[dict] = None, suggestion: Optional[str] = None):
+        super().__init__(message)
         self.code = code
-    
+        self.context = context or {}
+        self.suggestion = suggestion
+
     def __str__(self):
-        return f"{self.message} (code: {self.code.name})"
+        # e.g. "UpscalerError(MODEL_LOAD_FAILED): <message>"
+        # a " | Suggestion: ..." suffix is appended when self.suggestion is set
+        return f"UpscalerError({ErrorCode.name_of(self.code)}): {super().__str__()}"
 ```
+
+There is no `.message` attribute: the message lives in `str(e)` /
+`e.args[0]`. The code name comes from `ErrorCode.name_of(e.code)`
+(unknown codes render as `"UNKNOWN"`).
+
+### Exception subclasses
+
+| Class | Default `code` | Extra context |
+|-------|----------------|---------------|
+| `ModelLoadError` | `MODEL_LOAD_FAILED` | `model_path` |
+| `BackendError` | `BACKEND_INIT_FAILED` | `backend`, `device_id` |
+| `ProcessingError` | `GRAPH_COMPUTE_FAILED` | `input_shape`, `output_shape` |
+| `CancellationError` | `PROGRESS_CANCELLED` | message defaults to `"Operation cancelled"` |
+| `DeviceError` | `MEMORY_ALLOCATION_FAILED` | `device_id`, `memory_required`, `memory_available` |
+| `ChannelMismatchError` | `CHANNEL_MISMATCH` | `expected`, `got` |
+| `DimensionMismatchError` | `DIMENSION_MISMATCH` | `expected`, `got` |
+| `TileProcessingError` | `TILE_PROCESSING_FAILED` | `tile_config` |
+
+`create_exception_from_code(message, code, **kwargs)` maps a raw error
+code to the matching subclass (e.g. `MODEL_LOAD_FAILED` →
+`ModelLoadError`), falling back to `UpscalerError`.
 
 ---
 
@@ -428,8 +501,9 @@ img = np.array(Image.open("input.png")).astype(np.float32) / 255.0
 with upscaler.Context() as ctx:
     ctx.load_model("model.gguf", backend=upscaler.BackendType.AUTO)
     
-    print(f"Model: {ctx.get_model_type()}, Scale: {ctx.get_scale_factor()}x")
-    print(f"Backend: {ctx.get_backend_name()}")
+    # ctypes exposes properties; pybind11 uses get_model_type(), get_scale_factor(), ...
+    print(f"Model: {ctx.model_type}, Scale: {ctx.scale_factor}x")
+    print(f"Backend: {ctx.backend_name}")
     
     # Simple upscale
     output = ctx.upscale(img)
@@ -671,9 +745,13 @@ with ThreadPoolExecutor(max_workers=2) as executor:
 ### Device Selection
 ```python
 # List Vulkan devices
-devices = upscaler.Context.enumerate_devices(upscaler.BackendType.VULKAN)
+devices = upscaler.enumerate_devices(upscaler.BackendType.VULKAN)
 for d in devices:
-    print(f"  [{d.device_id}] {d.name} - {d.memory_free//1024**3}GB free")
+    # ctypes returns dicts; pybind11 returns DeviceInfo objects
+    if isinstance(d, dict):
+        print(f"  [{d['device_id']}] {d['name']} - {d['memory_free'] // 1024**3}GB free")
+    else:
+        print(f"  [{d.device_id}] {d.name} - {d.memory_free//1024**3}GB free")
 
 # Use specific GPU
 with upscaler.Context() as ctx:
@@ -744,7 +822,7 @@ except upscaler.UpscalerError as e:
     elif e.code == upscaler.ErrorCode.PROGRESS_CANCELLED:
         print("Operation cancelled by user")
     else:
-        print(f"Error: {e.message} (code: {e.code})")
+        print(f"Error: {e}")
 ```
 
 ---
@@ -849,10 +927,11 @@ def main():
             print(f"Loading model with auto backend...")
             ctx.load_model(model_path, backend=upscaler.BackendType.AUTO)
             
-            print(f"  Model: {ctx.get_model_type()}")
-            print(f"  Scale: {ctx.get_scale_factor()}x")
-            print(f"  Backend: {ctx.get_backend_name()}")
-            print(f"  Device: {ctx.get_device_id()}")
+            # ctypes properties (pybind11: get_model_type(), get_scale_factor(), ...)
+            print(f"  Model: {ctx.model_type}")
+            print(f"  Scale: {ctx.scale_factor}x")
+            print(f"  Backend: {ctx.backend_name}")
+            print(f"  Device: {ctx.device_id}")
             
             # Show detailed model info
             info = ctx.get_model_info()

@@ -178,7 +178,7 @@ int main(int argc, char **argv) {
         free(output_data);
         upscaler_free(ctx);
         free(input_data);
-        return 1
+        return 1;
     }
 
     printf("Saved output to: %s\n", output_path);
@@ -198,7 +198,7 @@ int main(int argc, char **argv) {
 
 ### Using the Project's Build System
 ```bash
-# From build directory (after cmake with -DBUILD_EXAMPLES=ON)
+# From the repository root (after cmake with -DBUILD_EXAMPLES=ON)
 ./build/examples/upscaler-minimal model.gguf input.ppm output.ppm
 ```
 
@@ -206,6 +206,7 @@ int main(int argc, char **argv) {
 ```bash
 # Assuming library installed or built locally
 gcc -std=c11 -O2 -I/path/to/upscaler-lib/include \
+    -I/path/to/upscaler-lib/ggml/include \
     minimal_c.c -o minimal_c \
     -L/path/to/upscaler-lib/build -lupscaler \
     -Wl,-rpath,/path/to/upscaler-lib/build
@@ -235,16 +236,27 @@ display output.ppm
 
 ```
 Loaded input: 256x256, 3 channels
-Model type: CUSTOM
-Scale factor: 2
-Input channels: 3
-Output channels: 3
-Backend: Vulkan (NVIDIA GeForce RTX 3080)
-Device ID: 0
+Upscaler Model Info:
+  Model Type: Custom
+  Scale Factor: 2x
+  Input Channels: 3
+  Output Channels: 3
+  Architecture: custom
+  Author: unknown
+  Version: unknown
+  Parameters: 12
+  Model Size: 0.00 MB
+  Backend: Vulkan0
+  Backend Type: 0
+  Device ID: -1
 Upscaling to 512x512 (scale 2x)...
 Upscaling complete!
 Saved output to: output.ppm
 ```
+
+The `Backend:` line shows the ggml backend name selected at runtime (`Vulkan0`, `CPU`, ...),
+so it varies by machine. `Backend Type: 0` is `UPSCALER_BACKEND_AUTO` and `Device ID: -1` is the
+automatic device passed by the example.
 
 ---
 
@@ -295,6 +307,11 @@ int result = upscaler_process_with_options(
 ## Async Processing
 
 ```c
+// Output dimensions (same derivation as in main)
+int out_scale = upscaler_get_scale_factor(ctx);
+int out_height = height * out_scale;
+int out_width = width * out_scale;
+
 // Start async
 int result = upscaler_process_async(
     ctx, input_data, 1, height, width, channels,
@@ -336,7 +353,7 @@ for (int i = 0; i < count; i++) {
            devices[i].memory_free / 1024 / 1024);
 }
 
-// Use specific device
-struct upscaler_context *ctx = upscaler_init_from_file(
+// Use specific device (replaces the upscaler_init_from_file call in main)
+struct upscaler_context *vulkan_ctx = upscaler_init_from_file(
     model_path, UPSCALER_BACKEND_VULKAN, 1);  // Device 1
 ```

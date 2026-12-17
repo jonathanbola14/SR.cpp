@@ -59,11 +59,12 @@ print(f"Input shape: {input_img.shape}")  # (H, W, C)
 
 # Upscale using context manager (recommended)
 with upscaler.Context() as ctx:
-    ctx.load_model("test_model.gguf", backend=upscaler.BackendType.AUTO)
+    ctx.load_model("build/test_model.gguf", backend=upscaler.BackendType.AUTO)
     
-    print(f"Model: {ctx.get_model_type()}")
-    print(f"Scale: {ctx.get_scale_factor()}x")
-    print(f"Backend: {ctx.get_backend_name()}")
+    # Properties on ctypes (the default binding); pybind11 uses get_model_type_name()/get_scale_factor()/get_backend_name()
+    print(f"Model: {ctx.model_type_name}")
+    print(f"Scale: {ctx.scale_factor}x")
+    print(f"Backend: {ctx.backend_name}")
     
     # Basic upscale - returns (H*scale, W*scale, C)
     output_img = ctx.upscale(input_img)
@@ -189,10 +190,10 @@ int main() {
 
 ```
 Input shape: (256, 256, 3)
-Model: REALESRGAN
-Scale: 4x
-Backend: Vulkan (NVIDIA GeForce RTX 3080)
-Output shape: (1024, 1024, 3)
+Model: Custom
+Scale: 2x
+Backend: Vulkan0
+Output shape: (512, 512, 3)
 Saved to output.png
 ```
 

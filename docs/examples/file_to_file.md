@@ -28,6 +28,22 @@ upscaler.upscale_file(
 )
 ```
 
+`upscale_file()` (like `load_image()`/`save_image()`) comes from the dev-only ctypes binding;
+in a pybind11-only wheel it is `None`. The portable equivalent is
+`upscale_image_with_options()` with your own image I/O:
+
+```python
+# file_to_file_pybind.py
+import numpy as np
+import upscaler
+from PIL import Image
+
+image = np.asarray(Image.open("input.png").convert("RGB"), dtype=np.float32) / 255.0
+out = upscaler.upscale_image_with_options("model.gguf", image)
+
+Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8)).save("output.png")
+```
+
 That's it! The function handles:
 - Loading image with Pillow
 - Converting to float32 [0, 1]
@@ -134,14 +150,6 @@ def process_with_options(model_path, input_dir, output_dir,
         batch_size=1
     )
     
-    options = upscaler.ProcessOptions(
-        tiling=tiling,
-        scale_mode=upscaler.ScaleMode.BICUBIC,
-        input_dtype=upscaler.DataType.UINT8,   # Load as uint8
-        output_dtype=upscaler.DataType.UINT8,  # Save as uint8
-        progress_callback=lambda p: print(f"\r  {p*100:.0f}%", end="", flush=True) or True
-    )
-    
     print(f"Processing {len(files)} images with tiling ({tile_size}x{tile_size})")
     
     for i, file in enumerate(files, 1):
@@ -149,13 +157,19 @@ def process_with_options(model_path, input_dir, output_dir,
         print(f"[{i}/{len(files)}] {file.name}", end="", flush=True)
         
         try:
-            upscaler.upscale_file(
+            # upscale_file() takes no options; use the explicit image API instead.
+            image = upscaler.load_image(file)
+            out = upscaler.upscale_image_with_options(
                 model_path,
-                str(file),
-                str(out_file),
-                backend=backend,
-                options=options
+                image,
+                scale_mode=upscaler.ScaleMode.BICUBIC,
+                input_dtype=upscaler.DataType.FLOAT32,  # load_image returns float32 [0, 1]
+                output_dtype=upscaler.DataType.UINT8,   # Save as uint8
+                tiling=tiling,
+                progress_callback=lambda p: print(f"\r  {p*100:.0f}%", end="", flush=True) or True,
+                backend=backend
             )
+            upscaler.save_image(out_file, out)
             print(" ✓")
         except Exception as e:
             print(f" ✗ ({e})")
@@ -217,57 +231,42 @@ if __name__ == "__main__":
     parser.add_argument("output", help="Output directory")
     parser.add_argument("--backend", default="AUTO", 
                        choices=["AUTO", "VULKAN", "CUDA", "CPU", "METAL"])
-    parser.add_argument("--tile", type=int, default=512, help="Tile size")
     
     args = parser.parse_args()
     
     backend = getattr(upscaler.BackendType, args.backend)
-    tiling = upscaler.TilingConfig(args.tile, args.tile, 32) if args.tile > 0 else None
     
-    options = upscaler.ProcessOptions(tiling=tiling) if tiling else None
-    
-    process_recursive(args.model, args.input, args.output,
-                      backend=backend, options=options)
+    process_recursive(args.model, args.input, args.output, backend=backend)
 ```
 
 ---
 
 ## Parallel Batch Processing
 
+Same per-file work as above, fanned out over a thread pool. `upscale_file()` creates and frees
+its own context per call, so workers stay independent (for tiling, see With Options above):
+
 ```python
 # parallel_batch.py
 import upscaler
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import threading
-
-# Thread-local context storage
-thread_local = threading.local()
-
-def get_context(model_path, backend):
-    """Get or create context for current thread."""
-    if not hasattr(thread_local, 'ctx') or thread_local.ctx is None:
-        thread_local.ctx = upscaler.Context()
-        thread_local.ctx.load_model(model_path, backend=backend)
-    return thread_local.ctx
 
 def process_image(args):
     """Worker function for parallel processing."""
-    model_path, input_file, output_file, backend, options = args
+    model_path, input_file, output_file, backend = args
     
     try:
-        ctx = get_context(model_path, backend)
         upscaler.upscale_file(
             model_path, str(input_file), str(output_file),
-            backend=backend, options=options
+            backend=backend
         )
         return input_file.name, None
     except Exception as e:
         return input_file.name, e
 
 def parallel_batch(model_path, input_dir, output_dir,
-                   max_workers=2, backend=upscaler.BackendType.AUTO,
-                   tile_size=512):
+                   max_workers=2, backend=upscaler.BackendType.AUTO):
     """Process images in parallel using multiple threads."""
     
     input_path = Path(input_dir)
@@ -278,15 +277,11 @@ def parallel_batch(model_path, input_dir, output_dir,
     files = [f for f in input_path.iterdir() 
              if f.suffix.lower() in extensions]
     
-    # Options
-    tiling = upscaler.TilingConfig(tile_size, tile_size, 32) if tile_size > 0 else None
-    options = upscaler.ProcessOptions(tiling=tiling) if tiling else None
-    
     print(f"Processing {len(files)} images with {max_workers} workers")
     
     # Prepare arguments
     args = [
-        (model_path, f, output_path / f.name, backend, options)
+        (model_path, f, output_path / f.name, backend)
         for f in files
     ]
     
@@ -313,8 +308,7 @@ parallel_batch(
     "input_frames",
     "output_frames",
     max_workers=2,  # Adjust based on GPU memory
-    backend=upscaler.BackendType.VULKAN,
-    tile_size=512
+    backend=upscaler.BackendType.VULKAN
 )
 ```
 
@@ -333,14 +327,13 @@ def process_on_gpu(gpu_id, model_path, files, output_dir, backend):
     if backend == upscaler.BackendType.CUDA:
         os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
     
-    ctx = upscaler.Context()
-    ctx.load_model(model_path, backend=backend, device_id=0)
-    
+    # CUDA_VISIBLE_DEVICES above makes the assigned GPU device 0 in this process
     results = []
     for file in files:
         out_file = Path(output_dir) / file.name
         try:
-            upscaler.upscale_file(model_path, str(file), str(out_file), backend=backend)
+            upscaler.upscale_file(model_path, str(file), str(out_file),
+                                  backend=backend, device_id=0)
             results.append((file.name, True))
         except Exception as e:
             results.append((file.name, str(e)))
@@ -439,8 +432,6 @@ class ImageHandler(FileSystemEventHandler):
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.backend = backend
-        self.ctx = upscaler.Context()
-        self.ctx.load_model(model_path, backend=backend)
     
     def on_created(self, event):
         if event.is_directory:
@@ -502,6 +493,14 @@ import sys
 import upscaler
 from pathlib import Path
 
+def upscale_one(model_path, in_file, out_file, backend, tiling):
+    """File-to-file with optional tiling (upscale_file() takes no options)."""
+    image = upscaler.load_image(in_file)
+    out = upscaler.upscale_image_with_options(
+        model_path, image, tiling=tiling, backend=backend
+    )
+    upscaler.save_image(out_file, out)
+
 def main():
     parser = argparse.ArgumentParser(description="Batch image upscaler")
     parser.add_argument("model", help="Path to .gguf model")
@@ -530,13 +529,11 @@ def main():
     
     # Options
     tiling = upscaler.TilingConfig(args.tile, args.tile, args.overlap) if args.tile > 0 else None
-    options = upscaler.ProcessOptions(tiling=tiling) if tiling else None
     
     if input_path.is_file():
         # Single file
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        upscaler.upscale_file(model_path, str(input_path), str(output_path),
-                              backend=backend, options=options)
+        upscale_one(model_path, input_path, output_path, backend, tiling)
         print(f"Done: {output_path}")
     else:
         # Directory
@@ -558,8 +555,7 @@ def main():
                 if args.verbose:
                     print(f"[{i}/{len(files)}] {rel}")
                 
-                upscaler.upscale_file(model_path, str(file), str(out_file),
-                                      backend=backend, options=options)
+                upscale_one(model_path, file, out_file, backend, tiling)
 
 if __name__ == "__main__":
     main()
@@ -572,7 +568,7 @@ if __name__ == "__main__":
 | Function | Use Case |
 |----------|----------|
 | `upscale_file()` | Simple one-shot file processing |
-| `upscale_file()` + options | Tiling, progress, dtype control |
+| `upscale_image_with_options()` | Tiling, progress, dtype control |
 | `ThreadPoolExecutor` | Parallel batch on single GPU |
 | `ProcessPoolExecutor` | Multi-GPU processing |
 | `watchdog` | Auto-process new files |

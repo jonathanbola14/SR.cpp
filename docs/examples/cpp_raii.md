@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
         upscaler::Context ctx;
         
         // Initialize with auto backend selection
-        ctx.init_from_file(argv[1], upscaler::UPSCALER_BACKEND_AUTO);
+        ctx.init_from_file(argv[1], UPSCALER_BACKEND_AUTO);
         
         std::cout << "Backend: " << ctx.get_backend_name() << "\n";
         std::cout << "Scale: " << ctx.get_scale_factor() << "x\n";
@@ -101,12 +101,12 @@ int main(int argc, char** argv) {
 ## Build
 
 ```bash
-# From build directory (after cmake with -DBUILD_EXAMPLES=ON)
+# upscaler-minimal is the C example (examples/minimal.cpp, C API), not this RAII wrapper:
 ./build/examples/upscaler-minimal model.gguf input.ppm output.ppm
-# Note: The C++ example uses the same binary as C minimal
 
-# Or compile standalone:
+# Or compile standalone (upscaler.h includes <ggml.h>/<gguf.h> from ggml/include):
 g++ -std=c++17 -O2 -I/path/to/upscaler-lib/include \
+    -I/path/to/upscaler-lib/ggml/include \
     cpp_raii.cpp -o cpp_raii \
     -L/path/to/upscaler-lib/build -lupscaler \
     -Wl,-rpath,/path/to/upscaler-lib/build
@@ -119,7 +119,9 @@ g++ -std=c++17 -O2 -I/path/to/upscaler-lib/include \
 ### 1. RAII Resource Management
 ```cpp
 upscaler::Context ctx;           // Uninitialized
-ctx.init_from_file("model.gguf"); // Throws on failure
+if (!ctx.init_from_file("model.gguf")) { // Returns false on failure
+    std::cerr << upscaler_get_last_error_message() << "\n";
+}
 // ... use ctx ...
 // Automatic cleanup when ctx goes out of scope
 ```
@@ -164,7 +166,7 @@ if (ctx) {
 ### 5. Static Utilities
 ```cpp
 // Device enumeration
-auto devices = upscaler::Context::enumerate_devices(upscaler::UPSCALER_BACKEND_VULKAN);
+auto devices = upscaler::Context::enumerate_devices(UPSCALER_BACKEND_VULKAN);
 for (const auto& dev : devices) {
     std::cout << dev.device_id << ": " << dev.name 
               << " (" << dev.memory_free / 1024 / 1024 << " MB free)\n";
@@ -194,9 +196,9 @@ tiling.batch_size = 1;
 
 // Processing options
 upscaler::ProcessOptions options;
-options.scale_mode = upscaler::UPSCALER_SCALE_MODE_BICUBIC;
-options.input_dtype = upscaler::UPSCALER_DTYPE_UINT8;
-options.output_dtype = upscaler::UPSCALER_DTYPE_UINT8;
+options.scale_mode = UPSCALER_SCALE_MODE_BICUBIC;
+options.input_dtype = UPSCALER_DTYPE_UINT8;
+options.output_dtype = UPSCALER_DTYPE_UINT8;
 options.tiling = tiling;
 options.progress_callback = [](float progress) -> int {
     std::cout << "\rProgress: " << int(progress * 100) << "%" << std::flush;
@@ -204,8 +206,11 @@ options.progress_callback = [](float progress) -> int {
 };
 
 // Process with options
-std::vector<uint8_t> input = load_image_uint8("input.png");
-std::vector<uint8_t> output;
+std::vector<uint8_t> input = load_image_uint8("input.png"); // your image loader
+// process_with_options does not resize the output buffer - size it yourself:
+// N * out_H * out_W * output_channels elements of output_dtype
+int scale = ctx.get_scale_factor();
+std::vector<uint8_t> output(1 * (1024 * scale) * (1024 * scale) * ctx.get_output_channels());
 
 ctx.process_with_options(input.data(), 1, 1024, 1024, 3, output.data(), options);
 ```
@@ -215,8 +220,10 @@ ctx.process_with_options(input.data(), 1, 1024, 1024, 3, output.data(), options)
 ## Advanced: Async Processing
 
 ```cpp
+#include <future> // for std::async below
+
 // Start async
-std::vector<float> input = ...;
+std::vector<float> input = ...; // filled by your loader
 std::vector<float> output;
 
 ctx.process_async(input, 1, 512, 512, 3, output, 2048, 2048);
@@ -239,8 +246,6 @@ try {
 }
 
 // Or use std::future for modern async
-#include <future>
-
 auto future = std::async(std::launch::async, [&ctx, input]() {
     std::vector<float> output;
     int scale = ctx.get_scale_factor();
@@ -282,6 +287,9 @@ std::cout << "Size: " << (info.model_size_bytes / 1024.0 / 1024.0) << " MB\n";
 
 namespace fs = std::filesystem;
 
+// load_image / save_image are placeholders for your image I/O
+// (see the PPM helpers in the first example).
+
 void process_image(upscaler::Context& ctx, 
                    const fs::path& input_path, 
                    const fs::path& output_path,
@@ -290,12 +298,13 @@ void process_image(upscaler::Context& ctx,
     int w, h, c;
     std::vector<float> input = load_image(input_path, w, h, c);
     
-    // Process
-    std::vector<float> output;
+    // Process (process_with_options does not resize the output buffer)
+    int scale = ctx.get_scale_factor();
+    int out_c = ctx.get_output_channels();
+    std::vector<float> output(1 * (h * scale) * (w * scale) * out_c);
     ctx.process_with_options(input.data(), 1, h, w, c, output.data(), options);
     
     // Save
-    int scale = ctx.get_scale_factor();
     save_image(output_path, output.data(), w * scale, h * scale, c);
 }
 
@@ -314,7 +323,7 @@ int main(int argc, char** argv) {
 
         // Initialize context once
         upscaler::Context ctx;
-        ctx.init_from_file(model_path.string(), upscaler::UPSCALER_BACKEND_AUTO);
+        ctx.init_from_file(model_path.string(), UPSCALER_BACKEND_AUTO);
         
         std::cout << "Backend: " << ctx.get_backend_name() << "\n";
         std::cout << "Scale: " << ctx.get_scale_factor() << "x\n";

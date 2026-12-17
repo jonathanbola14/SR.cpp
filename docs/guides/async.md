@@ -44,6 +44,10 @@ with upscaler.Context() as ctx:
 
 ### Async with Options (Tiling, Progress)
 
+The async API (`upscale_async` + `wait`) takes no options. Tiling and progress
+belong to the synchronous `upscale_with_options` (`upscale_async_with_options`
+exists only in the ctypes dev binding):
+
 ```python
 import upscaler
 import numpy as np
@@ -54,19 +58,17 @@ tiling = upscaler.TilingConfig(tile_width=512, tile_height=512, tile_overlap=32)
 
 with upscaler.Context() as ctx:
     ctx.load_model("model.gguf")
-    
-    # Start async with tiling and progress
-    future = ctx.upscale_async_with_options(
+
+    output = ctx.upscale_with_options(
         img,
         tiling=tiling,
-        progress_callback=lambda p: print(f"Progress: {p*100:.1f}%")
+        progress_callback=lambda p: print(f"Progress: {p*100:.1f}%"),
     )
-    
-    # There is no is_done()/poll API: wait() blocks until the result is ready.
-    # To keep the UI responsive, call wait() from a worker thread (below) and
-    # drive progress from the progress_callback instead of polling.
-    output = ctx.wait()
 ```
+
+To keep the UI responsive, run it in a worker thread (see the GUI example
+below). There is no `is_done()`/poll API for the async path: `upscale_async`
+returns immediately and `wait()` blocks until the result is ready.
 
 ### Async with Cancellation
 
@@ -90,16 +92,15 @@ class AsyncUpscaler:
                 return False  # Signal cancellation
             return True
         
-        # Start async
-        self.ctx.upscale_async_with_options(
-            img,
-            progress_callback=progress_wrapper
-        )
-        
-        # Wait in background thread
+        # upscale_async_with_options exists only in the ctypes dev binding;
+        # in pybind11 the progress callback lives on the synchronous
+        # upscale_with_options. Run it in a worker thread and cancel through
+        # the context (cancel() below), which is polled between tiles.
         def wait_thread():
             try:
-                output = self.ctx.wait()
+                output = self.ctx.upscale_with_options(
+                    img, progress_callback=progress_wrapper
+                )
                 if not self.cancelled:
                     self.on_complete(output)
             except Exception as e:
@@ -189,7 +190,7 @@ int main() {
 
 ```c
 // Configure options
-upscaler_tiling_config tiling = {512, 512, 32, 1};
+upscaler_tiling_config tiling = {512, 512, 32, 1, 2}; // width, height, overlap, batch, pipeline_depth
 upscaler_process_options options = UPSCALER_PROCESS_OPTIONS_DEFAULT;
 options.tiling = &tiling;
 options.progress_cb = progress_callback;
@@ -328,8 +329,10 @@ import threading
 
 class UpscalePipeline:
     def __init__(self, model_path, max_workers=2):
-        self.ctx = upscaler.Context()
-        self.ctx.load_model(model_path)
+        self.model_path = model_path
+        # One Context per worker thread: a Context runs one async operation
+        # at a time, so it must not be shared between threads.
+        self._local = threading.local()
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
         self.input_queue = queue.Queue()
         self.output_queue = queue.Queue()
@@ -353,14 +356,24 @@ class UpscalePipeline:
             except Exception as e:
                 print(f"[{i+1}/{len(futures)}] Failed: {e}")
     
+    def _get_ctx(self):
+        ctx = getattr(self._local, "ctx", None)
+        if ctx is None:
+            ctx = upscaler.Context()
+            ctx.load_model(self.model_path)
+            self._local.ctx = ctx
+        return ctx
+
     def _process_single(self, input_path, output_dir, index):
         img = np.array(Image.open(input_path)).astype(np.float32) / 255.0
-        
+
+        ctx = self._get_ctx()
+
         # Async upscale
-        self.ctx.upscale_async(img)
-        
+        ctx.upscale_async(img)
+
         # Wait (could be overlapped with next image load)
-        output = self.ctx.wait()
+        output = ctx.wait()
         
         # Save
         out_path = f"{output_dir}/upscaled_{index:04d}.png"
@@ -429,19 +442,21 @@ class UpscaleApp:
             self.root.after(0, lambda: self.progress.config(value=p * 100))
             return True
         
-        # Start async with tiling
-        self.ctx.upscale_async_with_options(img, tiling=tiling, progress_callback=progress_cb)
+        # This method already runs on a worker thread (start()), so the
+        # blocking upscale_with_options is fine here. Tiling and progress are
+        # not available on the async path (upscale_async_with_options exists
+        # only in the ctypes dev binding); cancel() from the UI thread still
+        # cancels between tiles.
+        try:
+            output = self.ctx.upscale_with_options(
+                img, tiling=tiling, progress_callback=progress_cb
+            )
+        except Exception as e:
+            self.root.after(0, lambda err=e: self._on_error(err))
+            return
         
-        # Wait in background
-        def wait_done():
-            try:
-                output = self.ctx.wait()
-                if not self.cancelled:
-                    self.root.after(0, lambda: self._on_complete(output))
-            except Exception as e:
-                self.root.after(0, lambda: self._on_error(e))
-        
-        threading.Thread(target=wait_done).start()
+        if not self.cancelled:
+            self.root.after(0, lambda: self._on_complete(output))
     
     def cancel(self):
         self.cancelled = True
@@ -474,7 +489,7 @@ if __name__ == "__main__":
 | Aspect | Sync (`upscale`) | Async (`upscale_async` + `wait`) |
 |--------|------------------|----------------------------------|
 | Blocking | Blocks caller | Returns immediately |
-| Progress | Via callback in options | Via callback in options |
+| Progress | Not on `upscale`; use `upscale_with_options` | Not on `upscale_async` |
 | Cancellation | Via callback return | Via `cancel()` + callback |
 | Use Case | Simple scripts, batch | GUI, servers, pipelines |
 | Complexity | Simple | Requires coordination |
@@ -498,7 +513,7 @@ with upscaler.Context() as ctx:
         elif e.code == upscaler.ErrorCode.MEMORY_ALLOCATION_FAILED:
             print("Out of memory - try smaller tiles")
         else:
-            print(f"Error: {e.message} (code: {e.code})")
+            print(f"Error: {e}")
 ```
 
 ### C Error Handling
@@ -538,6 +553,7 @@ switch (result) {
 8. **Shared weight arena** - Weights are deduplicated and uploaded once per context (auto-enabled; `UPSCALER_SHARED_WEIGHTS=0` restores per-graph buffers)
 
 ---
+
 ## Async Tile Pipeline (Phase 2)
 
 The **async tile pipeline** enables CPU⟷GPU overlap for tiled processing, eliminating per-tile serialization.
@@ -600,26 +616,16 @@ with upscaler.Context() as ctx:
 
 ## Shared Weight Arena
 
-Model weights live in a per-context **shared weight arena**
-(`src/processing/graph/weight_loading.cpp`): one deduplicated,
-uploaded-once backend copy of every weight payload per context. Each graph
-*binds* its weight tensors into arena slots (`WeightInfo::shared_entry`)
-instead of owning its own weight buffer, and already-uploaded payloads are
-skipped — so graphs for different tile sizes share the same uploaded
-weights. The arena is freed by `upscaler_free()`.
+Model weights live in a per-context **shared weight arena**: one
+deduplicated, uploaded-once backend copy of every weight payload per
+context, shared by the graphs of all tile sizes. See
+[Memory Management → Shared Weight Arena](../architecture/memory.md#shared-weight-arena)
+for the mechanism.
 
-### Profiling Output
-
-With `UPSCALER_PROFILE=1`, `weight_upload=0.00` means an **arena hit**
-(the payload was already uploaded once for this context), not an
-upload-at-load-time step:
-
-```
-[profile] tiles=36  weight_upload=0.00  ...  # arena hit: weights already uploaded
-```
-
-Set `UPSCALER_SHARED_WEIGHTS=0` to restore per-graph weight buffers (a full
-upload per graph build, the pre-arena behavior).
+With `UPSCALER_PROFILE=1`, `weight_upload=0.00` means an **arena hit** (the
+payload was already uploaded for this context), not an upload-at-load-time
+step. Set `UPSCALER_SHARED_WEIGHTS=0` to restore per-graph weight buffers (a
+full upload per graph build, the pre-arena behavior).
 
 ---
 
@@ -629,7 +635,7 @@ upload per graph build, the pre-arena behavior).
 |----------|---------|-------------|
 | `UPSCALER_PIPELINE_DEPTH` | 2 | Async pipeline slots (1=serial, 2-4=async). Precedence: explicit option > env (1..4) > auto-suggested > 2 (`process_tiled.cpp`) |
 | `UPSCALER_PROFILE` | unset (off) | Enable per-stage profiling (`=1` on) |
-| `UPSCALER_BINDING` | ctypes | Python binding: ctypes or pybind11 |
+| `UPSCALER_BINDING` | ctypes | Python binding: ctypes or pybind11. `ctypes` is the default only when the dev `upscaler-ctypes/` directory is present; otherwise the effective default is `pybind11` |
 | `UPSCALER_TILE_GRAPH_CACHE_BYTES` | 512 MiB | Soft cap on retained tile-graph cache device bytes; `0` disables |
 | `UPSCALER_SHARED_WEIGHTS` | unset (on) | `=0`: per-graph weight buffers instead of the shared weight arena |
 | `UPSCALER_SKIP_FINITE_CHECK` | unset (on) | `=1`: skip the per-tile non-finite scan + fresh-graph retry when stitching |

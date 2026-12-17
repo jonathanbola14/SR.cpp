@@ -37,13 +37,13 @@ def main():
         print("Loading model...")
         ctx.load_model("model.gguf", backend=upscaler.BackendType.AUTO)
         
-        # Display model info
-        print(f"  Model type: {ctx.get_model_type()}")
-        print(f"  Scale factor: {ctx.get_scale_factor()}x")
-        print(f"  Input channels: {ctx.get_input_channels()}")
-        print(f"  Output channels: {ctx.get_output_channels()}")
-        print(f"  Backend: {ctx.get_backend_name()}")
-        print(f"  Device ID: {ctx.get_device_id()}")
+        # Display model info (ctypes exposes properties; pybind11 uses get_model_type(), get_scale_factor(), ...)
+        print(f"  Model type: {ctx.model_type_name}")
+        print(f"  Scale factor: {ctx.scale_factor}x")
+        print(f"  Input channels: {ctx.input_channels}")
+        print(f"  Output channels: {ctx.output_channels}")
+        print(f"  Backend: {ctx.backend_name}")
+        print(f"  Device ID: {ctx.device_id}")
 
         # Basic upscale
         print("Upscaling...")
@@ -91,12 +91,12 @@ Loading input.png...
   Input shape: (256, 256, 3) (H, W, C)
   Input dtype: float32, range: [0.000, 1.000]
 Loading model...
-  Model type: ModelType.CUSTOM
+  Model type: CUSTOM
   Scale factor: 2x
   Input channels: 3
   Output channels: 3
-  Backend: Vulkan (NVIDIA GeForce RTX 3080)
-  Device ID: 0
+  Backend: Vulkan0
+  Device ID: -1
 Upscaling...
   Output shape: (512, 512, 3)
   Output dtype: float32, range: [0.000, 1.000]
@@ -142,9 +142,13 @@ with upscaler.Context() as ctx:
 
 ```python
 # List available devices
-devices = upscaler.Context.enumerate_devices(upscaler.BackendType.VULKAN)
+devices = upscaler.enumerate_devices(upscaler.BackendType.VULKAN)
 for d in devices:
-    print(f"  [{d.device_id}] {d.name} - {d.memory_free // 1024**3} GB free")
+    # ctypes returns dicts; pybind11 returns DeviceInfo objects
+    if isinstance(d, dict):
+        print(f"  [{d['device_id']}] {d['name']} - {d['memory_free'] // 1024**3} GB free")
+    else:
+        print(f"  [{d.device_id}] {d.name} - {d.memory_free // 1024**3} GB free")
 
 # Use specific GPU
 with upscaler.Context() as ctx:
@@ -162,9 +166,6 @@ with upscaler.Context() as ctx:
 # Set CPU thread count (global, affects CPU backend)
 upscaler.set_num_threads(8)
 print(f"Threads: {upscaler.get_num_threads()}")
-
-# Or via Context
-upscaler.Context.set_num_threads(16)
 ```
 
 ---
@@ -184,7 +185,7 @@ upscaler.set_log_level(4)  # Debug (verbose)
 ```python
 print(f"Version: {upscaler.version()}")
 print(f"Backend: {upscaler.__backend__}")  # "pybind11" or "ctypes"
-print(f"Version info: {upscaler.version_info()}")  # {"major": 0, "minor": 2, "patch": 0}
+print(f"Version info: {upscaler.version_info()}")  # (0, 2, 0) - (major, minor, patch)
 ```
 
 ---
@@ -198,16 +199,19 @@ try:
     with upscaler.Context() as ctx:
         ctx.load_model("model.gguf")
         output = ctx.upscale(img)
-except upscaler.UpscalerError as e:
-    if e.code == upscaler.ErrorCode.MODEL_LOAD_FAILED:
+except Exception as e:
+    # ctypes (the default) raises upscaler.ctypes.exceptions.UpscalerError;
+    # pybind11 raises RuntimeError (KeyboardInterrupt on cancel).
+    code = getattr(e, "code", None)
+    if code == upscaler.ErrorCode.MODEL_LOAD_FAILED:
         print("Model not found or invalid")
-    elif e.code == upscaler.ErrorCode.BACKEND_INIT_FAILED:
+    elif code == upscaler.ErrorCode.BACKEND_INIT_FAILED:
         print("GPU backend failed, trying CPU...")
         # Retry with CPU
-    elif e.code == upscaler.ErrorCode.MEMORY_ALLOCATION_FAILED:
+    elif code == upscaler.ErrorCode.MEMORY_ALLOCATION_FAILED:
         print("Out of memory - use tiling for large images")
     else:
-        print(f"Error: {e.message} (code: {e.code})")
+        print(f"Error: {e}")
 ```
 
 ---
@@ -238,8 +242,8 @@ def upscale_image(model_path: str, input_path: str, output_path: str,
         with upscaler.Context() as ctx:
             ctx.load_model(model_path, backend=backend, device_id=device_id)
             
-            print(f"  Model: {ctx.get_model_type()}, Scale: {ctx.get_scale_factor()}x")
-            print(f"  Backend: {ctx.get_backend_name()}")
+            print(f"  Model: {ctx.model_type_name}, Scale: {ctx.scale_factor}x")
+            print(f"  Backend: {ctx.backend_name}")
             
             output = ctx.upscale(img)
             print(f"  Output: {output.shape[1]}x{output.shape[0]}")
@@ -249,11 +253,8 @@ def upscale_image(model_path: str, input_path: str, output_path: str,
         print(f"  Saved to {output_path}")
         return True
         
-    except upscaler.UpscalerError as e:
-        print(f"  Error: {e}")
-        return False
     except Exception as e:
-        print(f"  Unexpected error: {e}")
+        print(f"  Error: {e}")
         return False
 
 if __name__ == "__main__":
@@ -276,7 +277,7 @@ if __name__ == "__main__":
 | Aspect | Detail |
 |--------|--------|
 | **Input Format** | NumPy array (H, W, C) or (1, H, W, C) |
-| **Input Range** | float32/float16: [0, 1], uint8: [0, 255] |
+| **Input Range** | float32/float16: [0, 1] (`upscale()` converts to float32 without normalizing, so uint8 [0, 255] needs `upscale_with_options(input_dtype=UINT8)`) |
 | **Layout** | NHWC (NumPy default) |
 | **Output** | Same format as input (unless specified) |
 | **Context Manager** | Auto-cleanup, recommended |

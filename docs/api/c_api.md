@@ -34,6 +34,15 @@ typedef enum {
     UPSCALER_MODEL_ESRGAN       = 2,
     UPSCALER_MODEL_WAIFU2X      = 3,
     UPSCALER_MODEL_SWINIR       = 4,
+    UPSCALER_MODEL_SRVGG        = 5,   // SRVGG/Real-ESRGAN compact (anime, video)
+    UPSCALER_MODEL_HAT          = 6,   // Hybrid Attention Transformer
+    UPSCALER_MODEL_RCAN         = 7,   // Residual Channel Attention Network
+    UPSCALER_MODEL_SRCNN        = 8,   // SRCNN/FSRCNN/ESPCN/VDSR
+    UPSCALER_MODEL_BASICVSR     = 9,   // BasicVSR (video SR)
+    UPSCALER_MODEL_ICONVSR      = 10,  // IconVSR (video SR)
+    UPSCALER_MODEL_SWIN2SR      = 11,  // Swin Transformer v2 for SR
+    UPSCALER_MODEL_DAT          = 12,  // Dual Attention Transformer
+    UPSCALER_MODEL_REALPLKSR    = 13,  // RealPLKSR (neosr, partial large kernel CNN)
     UPSCALER_MODEL_CUSTOM       = 100,
 } upscaler_model_type;
 ```
@@ -138,8 +147,9 @@ typedef struct {
 typedef struct {
     int tile_width;
     int tile_height;
-    int tile_overlap;  // Overlap between tiles to avoid seams
-    int batch_size;    // Number of tiles to process in parallel
+    int tile_overlap;   // Overlap between tiles to avoid seams
+    int batch_size;     // Number of tiles to process in parallel (future use)
+    int pipeline_depth; // Async pipeline slots (1=serial, 2-4=async overlap)
 } upscaler_tiling_config;
 
 // Default values
@@ -148,6 +158,7 @@ static const upscaler_tiling_config UPSCALER_TILING_DEFAULT = {
     .tile_height = 512,
     .tile_overlap = 32,
     .batch_size = 1,
+    .pipeline_depth = 2, // Default K=2 for async pipeline
 };
 ```
 
@@ -160,6 +171,12 @@ typedef struct {
     upscaler_tiling_config *tiling;           // NULL = no tiling
     upscaler_progress_callback progress_cb;   // NULL = no callback
     void *progress_user_data;                 // User data for callback
+    // Explicit output size for the non-tiled path (both 0 = derive
+    // from the model scale factor). The caller's output buffer must
+    // hold N*out_H*out_W*output_channels elements of output_dtype.
+    // Non-scale sizes are rejected with tiling enabled.
+    int out_H;
+    int out_W;
 } upscaler_process_options;
 
 // Default values
@@ -170,6 +187,8 @@ static const upscaler_process_options UPSCALER_PROCESS_OPTIONS_DEFAULT = {
     .tiling = NULL,
     .progress_cb = NULL,
     .progress_user_data = NULL,
+    .out_H = 0,
+    .out_W = 0,
 };
 ```
 
@@ -306,6 +325,18 @@ int upscaler_process_with_options(
 - **options**: Full configuration (tiling, dtypes, progress callback)
 - **Returns**: `UPSCALER_SUCCESS` or error code
 
+#### `upscaler_suggest_tiling`
+```c
+int upscaler_suggest_tiling(
+    struct upscaler_context *ctx,
+    int width, int height,
+    const upscaler_process_options *options,
+    upscaler_tiling_config *out_tiling
+);
+```
+Suggests an optimal tiling configuration (`tile_width`, `tile_height`, `tile_overlap`, `pipeline_depth`) for the given image dimensions and current device memory. If the image fits comfortably in memory without tiling, it sets `tile_width = width`, `tile_height = height`, `tile_overlap = 0`.
+- **Returns**: `UPSCALER_SUCCESS` on success
+
 ---
 
 ### Async Processing
@@ -344,6 +375,12 @@ Blocks until async operation completes.
 int upscaler_cancel(struct upscaler_context *ctx);
 ```
 Cancels any ongoing async operation.
+
+#### `upscaler_cancel_requested`
+```c
+int upscaler_cancel_requested(void);
+```
+Non-zero if SIGINT (Ctrl+C) was received while a processing call was running. Processing entry points install a temporary SIGINT handler for their duration (restoring the previous handler on return) and poll this flag between tiles/phases, failing with `UPSCALER_ERROR_PROGRESS_CANCELLED`. A single graph compute is not interruptible mid-flight; use tiling to bound cancellation latency. The flag is cleared when a processing call installs its handler.
 
 ---
 
@@ -511,7 +548,7 @@ if (result != UPSCALER_SUCCESS) {
 ## Thread Safety
 
 - **Context**: Not thread-safe. One context per thread, or use mutex.
-- **Global functions**: `upscaler_set_num_threads`, `upscaler_set_log_level`, `upscaler_enumerate_devices` are thread-safe.
+- **Global functions**: `upscaler_set_num_threads`, `upscaler_set_log_level` are thread-safe.
 - **Async**: `upscaler_process_async` + `upscaler_wait` + `upscaler_cancel` are designed for multi-threaded use (start in one thread, wait/cancel in another).
 
 ---
@@ -534,7 +571,7 @@ setenv("UPSCALER_PROFILE", "1", 1);
 struct upscaler_context *ctx = upscaler_init_from_file("model.gguf", UPSCALER_BACKEND_AUTO, -1);
 // Persistent weights: uploaded to GPU here (once)
 
-upscaler_tiling_config tiling = {512, 512, 32, 1};
+upscaler_tiling_config tiling = {512, 512, 32, 1, 2};
 upscaler_process_options opts = UPSCALER_PROCESS_OPTIONS_DEFAULT;
 opts.tiling = &tiling;
 

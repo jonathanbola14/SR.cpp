@@ -35,7 +35,7 @@ Detailed comparison of all supported compute backends: Vulkan, CUDA, Metal, CPU,
 ### Performance Characteristics
 - **Strengths**: Cross-platform, low overhead, good multi-GPU support
 - **Weaknesses**: Slightly higher CPU overhead than CUDA
-- **Typical speedup vs CPU**: 10-50× depending on model
+- **Typical speedup vs CPU**: 10-50× depending on model (rough estimate, not measured)
 
 ### Configuration
 ```python
@@ -45,9 +45,11 @@ import upscaler
 ctx.load_model("model.gguf", backend=upscaler.BackendType.VULKAN)
 
 # Select specific GPU
-devices = upscaler.Context.enumerate_devices(upscaler.BackendType.VULKAN)
+# (pybind11 binding: module-level; ctypes binding: also Context.enumerate_devices)
+devices = upscaler.enumerate_devices(upscaler.BackendType.VULKAN)
 for d in devices:
-    print(f"{d['device_id']}: {d['name']} ({d['memory_free']//1024**3}GB free)")
+    dev = d if isinstance(d, dict) else d.to_dict()  # ctypes: dict; pybind11: DeviceInfo
+    print(f"{dev['device_id']}: {dev['name']} ({dev['memory_free']//1024**3}GB free)")
 
 ctx.load_model("model.gguf", backend=upscaler.BackendType.VULKAN, device_id=1)
 ```
@@ -98,7 +100,7 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation python3 your_script.py
 ### Performance Characteristics
 - **Strengths**: Maximum NVIDIA performance, mature ecosystem, tensor cores
 - **Weaknesses**: NVIDIA only, proprietary
-- **Typical speedup vs CPU**: 15-100× (tensor cores on Ampere+)
+- **Typical speedup vs CPU**: 15-100× (tensor cores on Ampere+) (rough estimate, not measured)
 
 ### Configuration
 ```python
@@ -108,9 +110,10 @@ import upscaler
 ctx.load_model("model.gguf", backend=upscaler.BackendType.CUDA)
 
 # List CUDA devices
-devices = upscaler.Context.enumerate_devices(upscaler.BackendType.CUDA)
+devices = upscaler.enumerate_devices(upscaler.BackendType.CUDA)
 for d in devices:
-    print(f"CUDA {d['device_id']}: {d['name']}")
+    dev = d if isinstance(d, dict) else d.to_dict()
+    print(f"CUDA {dev['device_id']}: {dev['name']}")
 
 # Select specific GPU (matches nvidia-smi order)
 ctx.load_model("model.gguf", backend=upscaler.BackendType.CUDA, device_id=0)
@@ -164,19 +167,21 @@ python3 -c "import torch; print(torch.cuda.is_available())"
 ### Performance Characteristics
 - **Strengths**: Unified memory (no copy overhead), excellent efficiency, native Apple support
 - **Weaknesses**: macOS/iOS only, no discrete GPU on Apple Silicon
-- **Typical speedup vs CPU**: 20-80× (unified memory advantage)
+- **Typical speedup vs CPU**: 20-80× (unified memory advantage) (rough estimate, not measured)
 
 ### Configuration
 ```python
 import upscaler
 
-# Metal is auto-selected on macOS with AUTO backend
+# With AUTO, Metal is only picked if no CUDA/Vulkan device is available
+# (AUTO priority: CUDA → Vulkan → Metal → OpenCL → SYCL → CPU), and only when
+# the library was built with Metal (off by default; see Build-Time Backend Selection)
 ctx.load_model("model.gguf", backend=upscaler.BackendType.AUTO)
 # Or explicit
 ctx.load_model("model.gguf", backend=upscaler.BackendType.METAL)
 
 # Device enumeration (usually only one device)
-devices = upscaler.Context.enumerate_devices(upscaler.BackendType.METAL)
+devices = upscaler.enumerate_devices(upscaler.BackendType.METAL)
 ```
 
 ### Unified Memory Advantage
@@ -200,8 +205,8 @@ tiling = upscaler.TilingConfig(1024, 1024, 64)
 
 ### Performance Characteristics
 - **Strengths**: Universal compatibility, no driver issues, deterministic
-- **Weaknesses**: 10-50× slower than GPU
-- **Typical speed**: 100-500 ms/megapixel (depending on model)
+- **Weaknesses**: 10-50× slower than GPU (rough estimate, not measured)
+- **Typical speed**: 100-500 ms/megapixel (depending on model; rough estimate, not measured)
 
 ### Configuration
 ```python
@@ -210,12 +215,12 @@ import upscaler
 # Explicit CPU backend
 ctx.load_model("model.gguf", backend=upscaler.BackendType.CPU)
 
-# Control thread count
-upscaler.set_num_threads(8)  # Set before creating context
+# Control thread count (process-wide setting, applied to live CPU backends)
+upscaler.set_num_threads(8)
 print(upscaler.get_num_threads())
 
-# Or per-context (global setting)
-upscaler.Context.set_num_threads(16)
+# Change it later, between processing calls (never during compute)
+upscaler.set_num_threads(16)
 ```
 
 ### Optimization Tips
@@ -253,7 +258,7 @@ upscaler.set_num_threads(8)
 - Apple (deprecated, use Metal)
 
 ### Performance
-- Generally 10-30% slower than native Vulkan/CUDA/Metal
+- Generally 10-30% slower than native Vulkan/CUDA/Metal (rough estimate, not measured)
 - Higher CPU overhead
 - Use only if native backend unavailable
 
@@ -269,7 +274,7 @@ upscaler.set_num_threads(8)
 
 ### Performance
 - Varies significantly by implementation
-- Intel oneAPI on Intel GPU: Near-native Vulkan
+- Intel oneAPI on Intel GPU: Near-native Vulkan (rough estimate, not measured)
 - hipSYCL on NVIDIA/AMD: Good but not optimal
 
 ---
@@ -354,7 +359,7 @@ upscaler.set_num_threads(8)
 ### Vulkan
 ```python
 # Enumerate all GPUs
-devices = upscaler.Context.enumerate_devices(upscaler.BackendType.VULKAN)
+devices = upscaler.enumerate_devices(upscaler.BackendType.VULKAN)
 # Use device_id to select
 ctx.load_model("model.gguf", backend=upscaler.BackendType.VULKAN, device_id=1)
 ```
@@ -365,7 +370,7 @@ ctx.load_model("model.gguf", backend=upscaler.BackendType.VULKAN, device_id=1)
 # device_id matches visible device order
 import os
 os.environ["CUDA_VISIBLE_DEVICES"] = "1,0"  # Swap order
-devices = upscaler.Context.enumerate_devices(upscaler.BackendType.CUDA)
+devices = upscaler.enumerate_devices(upscaler.BackendType.CUDA)
 # device_id=0 now refers to physical GPU 1
 ```
 
@@ -408,6 +413,9 @@ cmake .. \
   -DUPSCALER_OPENCL=OFF \
   -DUPSCALER_SYCL=OFF
 
+# Defaults (root CMakeLists.txt): Vulkan ON, CUDA/Metal/OpenCL/SYCL OFF.
+# Vulkan is switched OFF with a warning when the Vulkan headers are not found.
+
 # There is no --list-backends flag or get_supported_backends(); enumerate
 # devices / get the active backend name instead:
 ```
@@ -421,8 +429,8 @@ const char *name = upscaler_get_backend_name(ctx);  // active backend of a conte
 
 ```python
 import upscaler
-devices = upscaler.Context.enumerate_devices(upscaler.BackendType.AUTO)
-print(ctx.get_backend_name())  # after load_model(...)
+devices = upscaler.enumerate_devices(upscaler.BackendType.AUTO)
+print(ctx.backend_name)  # pybind11: ctx.get_backend_name(); after load_model(...)
 ```
 
 ---
@@ -434,9 +442,13 @@ print(ctx.get_backend_name())  # after load_model(...)
 | **Platforms** | Linux, Win, Android | Linux, Win (NVIDIA) | macOS, iOS | All | All | Linux, Win |
 | **Performance** | ★★★★★ | ★★★★★ | ★★★★★ | ★☆☆☆☆ | ★★★☆☆ | ★★★☆☆ |
 | **Maturity** | Production | Production | Production | Production | Experimental | Experimental |
-| **Multi-GPU** | ✅ | ✅ | Limited | N/A | ✅ | ✅ |
+| **Multi-GPU** | ✅ | ✅ | Limited (1 device by default) | N/A | ✅ | ✅ |
 | **Unified Memory** | ❌ | ❌ | ✅ | N/A | ❌ | Varies |
 | **Tensor Cores** | ❌ | ✅ (Ampere+) | ✅ (M-series) | ❌ | ❌ | Varies |
 | **Ease of Setup** | Medium | Medium (drivers) | Easy (built-in) | Trivial | Hard | Hard |
+
+> **Note**: the canonical backend capability matrix lives in `docs/api/enums.md`
+> (`## Backend Capabilities Matrix`). Its Metal multi-GPU entry and this table
+> currently disagree and should be unified.
 
 **Recommendation**: Use `BackendType.AUTO` for most cases. Explicitly select when you need specific GPU or have multiple GPUs.

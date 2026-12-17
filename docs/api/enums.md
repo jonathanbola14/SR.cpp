@@ -14,6 +14,15 @@ typedef enum {
     UPSCALER_MODEL_ESRGAN       = 2,   // ESRGAN family
     UPSCALER_MODEL_WAIFU2X      = 3,   // Waifu2x family
     UPSCALER_MODEL_SWINIR       = 4,   // SwinIR family
+    UPSCALER_MODEL_SRVGG        = 5,   // SRVGG/Real-ESRGAN compact (anime, video)
+    UPSCALER_MODEL_HAT          = 6,   // Hybrid Attention Transformer
+    UPSCALER_MODEL_RCAN         = 7,   // Residual Channel Attention Network
+    UPSCALER_MODEL_SRCNN        = 8,   // SRCNN/FSRCNN/ESPCN/VDSR
+    UPSCALER_MODEL_BASICVSR     = 9,   // BasicVSR (video SR)
+    UPSCALER_MODEL_ICONVSR      = 10,  // IconVSR (video SR)
+    UPSCALER_MODEL_SWIN2SR      = 11,  // Swin Transformer v2 for SR
+    UPSCALER_MODEL_DAT          = 12,  // Dual Attention Transformer
+    UPSCALER_MODEL_REALPLKSR    = 13,  // RealPLKSR (neosr, partial large kernel CNN)
     UPSCALER_MODEL_CUSTOM       = 100, // Custom/other architecture
 } upscaler_model_type;
 ```
@@ -21,12 +30,12 @@ typedef enum {
 **String names** (via `upscaler_model_type_name()`):
 | Value | Name |
 |-------|------|
-| 0 | "UNKNOWN" |
-| 1 | "REALESRGAN" |
+| 0 | "Unknown" |
+| 1 | "Real-ESRGAN" |
 | 2 | "ESRGAN" |
-| 3 | "WAIFU2X" |
-| 4 | "SWINIR" |
-| 100 | "CUSTOM" |
+| 3 | "Waifu2x" |
+| 4 | "SwinIR" |
+| 100 | "Custom" |
 
 ---
 
@@ -42,9 +51,9 @@ typedef enum {
 **String names** (via `upscaler_scale_mode_name()`):
 | Value | Name | Quality | Speed |
 |-------|------|---------|-------|
-| 0 | "NEAREST" | Low | Fastest |
-| 1 | "BILINEAR" | Medium | Fast |
-| 2 | "BICUBIC" | High | Default |
+| 0 | "Nearest" | Low | Fastest |
+| 1 | "Bilinear" | Medium | Fast |
+| 2 | "Bicubic" | High | Default |
 
 **Use cases:**
 - **NEAREST**: Pixel art, retro graphics, speed-critical
@@ -69,17 +78,17 @@ typedef enum {
 **String names** (via `upscaler_backend_type_name()`):
 | Value | Name | Platform |
 |-------|------|----------|
-| 0 | "AUTO" | All |
+| 0 | "Auto" | All |
 | 1 | "CPU" | All |
 | 2 | "CUDA" | Linux/Windows (NVIDIA) |
-| 3 | "VULKAN" | Linux/Windows/Android |
-| 4 | "METAL" | macOS/iOS |
-| 5 | "OPENCL" | Linux/Windows/macOS |
+| 3 | "Vulkan" | Linux/Windows/Android |
+| 4 | "Metal" | macOS/iOS |
+| 5 | "OpenCL" | Linux/Windows/macOS |
 | 6 | "SYCL" | Linux/Windows (Intel/AMD) |
 
 **Auto selection priority:**
-1. Vulkan (if available)
-2. CUDA (if NVIDIA GPU)
+1. CUDA (if NVIDIA GPU)
+2. Vulkan (if available)
 3. Metal (on macOS)
 4. OpenCL
 5. SYCL
@@ -99,9 +108,9 @@ typedef enum {
 **String names** (via `upscaler_dtype_name()`):
 | Value | Name | Range | Bytes | Use Case |
 |-------|------|-------|-------|----------|
-| 0 | "FLOAT32" | [0, 1] | 4 | High precision, chaining |
-| 1 | "FLOAT16" | [0, 1] | 2 | GPU memory savings |
-| 2 | "UINT8" | [0, 255] | 1 | Standard images, minimal memory |
+| 0 | "float32" | [0, 1] | 4 | High precision, chaining |
+| 1 | "float16" | [0, 1] | 2 | GPU memory savings |
+| 2 | "uint8" | [0, 255] | 1 | Standard images, minimal memory |
 
 ---
 
@@ -129,21 +138,21 @@ typedef enum {
 **String names** (via `upscaler_error_code_name()`):
 | Code | Name | Description |
 |------|------|-------------|
-| 0 | "SUCCESS" | Operation completed successfully |
-| -1 | "NULL_POINTER" | Null pointer passed where required |
-| -2 | "INVALID_ARGUMENT" | Invalid parameter value |
-| -3 | "MODEL_LOAD_FAILED" | Failed to load/parse model file |
-| -4 | "BACKEND_INIT_FAILED" | GPU backend initialization failed |
-| -5 | "GRAPH_BUILD_FAILED" | GGML compute graph construction failed |
-| -6 | "GRAPH_COMPUTE_FAILED" | GPU compute execution failed |
-| -7 | "MEMORY_ALLOCATION_FAILED" | Out of device/host memory |
-| -8 | "UNSUPPORTED_OPERATION" | Operation not supported by backend |
-| -9 | "NOT_INITIALIZED" | Context not initialized |
-| -10 | "CHANNEL_MISMATCH" | Input channels don't match model |
-| -11 | "DIMENSION_MISMATCH" | Input dimensions invalid |
-| -12 | "TILE_PROCESSING_FAILED" | Tile-based processing error |
-| -13 | "PROGRESS_CANCELLED" | Operation cancelled via callback |
-| -100 | "UNKNOWN" | Unspecified error |
+| 0 | "Success" | Operation completed successfully |
+| -1 | "NullPointer" | Null pointer passed where required |
+| -2 | "InvalidArgument" | Invalid parameter value |
+| -3 | "ModelLoadFailed" | Failed to load/parse model file |
+| -4 | "BackendInitFailed" | GPU backend initialization failed |
+| -5 | "GraphBuildFailed" | GGML compute graph construction failed |
+| -6 | "GraphComputeFailed" | GPU compute execution failed |
+| -7 | "MemoryAllocationFailed" | Out of device/host memory |
+| -8 | "UnsupportedOperation" | Operation not supported by backend |
+| -9 | "NotInitialized" | Context not initialized |
+| -10 | "ChannelMismatch" | Input channels don't match model |
+| -11 | "DimensionMismatch" | Input dimensions invalid |
+| -12 | "TileProcessingFailed" | Tile-based processing error |
+| -13 | "ProgressCancelled" | Operation cancelled via callback |
+| -100 | "Unknown" | Unspecified error (falls through to the default case) |
 
 ---
 
@@ -156,6 +165,7 @@ static const upscaler_tiling_config UPSCALER_TILING_DEFAULT = {
     .tile_height = 512,
     .tile_overlap = 32,
     .batch_size = 1,
+    .pipeline_depth = 2,
 };
 ```
 
@@ -168,6 +178,8 @@ static const upscaler_process_options UPSCALER_PROCESS_OPTIONS_DEFAULT = {
     .tiling = NULL,
     .progress_cb = NULL,
     .progress_user_data = NULL,
+    .out_H = 0,
+    .out_W = 0,
 };
 ```
 
@@ -183,6 +195,15 @@ class ModelType(IntEnum):
     ESRGAN = 2
     WAIFU2X = 3
     SWINIR = 4
+    SRVGG = 5
+    HAT = 6
+    RCAN = 7
+    SRCNN = 8
+    BASICVSR = 9
+    ICONVSR = 10
+    SWIN2SR = 11
+    DAT = 12
+    REALPLKSR = 13
     CUSTOM = 100
 ```
 
@@ -231,7 +252,6 @@ class ErrorCode(IntEnum):
     DIMENSION_MISMATCH = -11
     TILE_PROCESSING_FAILED = -12
     PROGRESS_CANCELLED = -13
-    UNKNOWN = -100
 ```
 
 ---
@@ -249,26 +269,24 @@ UPSCALER_DTYPE_FLOAT32
 UPSCALER_SUCCESS
 
 // String conversion
-Context::model_type_name(UPSCALER_MODEL_REALESRGAN)     // "REALESRGAN"
-Context::backend_type_name(UPSCALER_BACKEND_VULKAN)     // "VULKAN"
-Context::scale_mode_name(UPSCALER_SCALE_MODE_BICUBIC)   // "BICUBIC"
-Context::dtype_name(UPSCALER_DTYPE_FLOAT32)             // "FLOAT32"
-Context::error_code_name(UPSCALER_ERROR_MODEL_LOAD_FAILED) // "MODEL_LOAD_FAILED"
+Context::model_type_name(UPSCALER_MODEL_REALESRGAN)     // "Real-ESRGAN"
+Context::backend_type_name(UPSCALER_BACKEND_VULKAN)     // "Vulkan"
+Context::scale_mode_name(UPSCALER_SCALE_MODE_BICUBIC)   // "Bicubic"
+Context::dtype_name(UPSCALER_DTYPE_FLOAT32)             // "float32"
+Context::error_code_name(UPSCALER_ERROR_MODEL_LOAD_FAILED) // "ModelLoadFailed"
 ```
 
 ---
 
 ## Model Architecture Mapping
 
-| Architecture String | Model Type Enum | Typical Scale |
-|---------------------|-----------------|---------------|
-| "realesrgan" | REALESRGAN | 2x, 4x |
-| "esrgan" | ESRGAN | 4x |
-| "waifu2x" | WAIFU2X | 2x |
-| "swinir" | SWINIR | 2x, 4x, 8x |
-| "custom" | CUSTOM | Any |
+The GGUF `general.architecture` string maps to `upscaler_model_type`. The full
+table (13 model families plus the strings that share an enum) is the single
+source in
+[Models & Formats → Supported Architectures](../guides/models.md#supported-architectures).
 
-**GGUF metadata key**: `general.architecture`
+The scale factor is not part of this mapping: it is read from
+`upscaler.scale_factor` in the GGUF and may be any value `> 0`.
 
 ---
 
@@ -282,7 +300,7 @@ Context::error_code_name(UPSCALER_ERROR_MODEL_LOAD_FAILED) // "MODEL_LOAD_FAILED
 | Tiling | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Async | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Progress | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Multi-GPU | N/A | ✅ | ✅ | ❌ | ✅ | ✅ |
+| Multi-GPU | N/A | ✅ | ✅ | ⚠️ | ✅ | ✅ |
 | Tensor Cores | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ |
 
 ---
@@ -303,13 +321,13 @@ int upscaler_version_patch(void);          // 0
 #define UPSCALER_VERSION_MAJOR 0
 #define UPSCALER_VERSION_MINOR 2
 #define UPSCALER_VERSION_PATCH 0
-#define UPSCALER_VERSION_STRING "0.2.0"
+#define UPSCALER_VERSION "0.2.0"
 ```
 
 ### Python
 ```python
 upscaler.version()       # "0.2.0"
-upscaler.version_info()  # {"major": 0, "minor": 2, "patch": 0}
+upscaler.version_info()  # (0, 2, 0)
 upscaler.__version__     # "0.2.0"
 ```
 
@@ -320,9 +338,9 @@ upscaler.__version__     # "0.2.0"
 ```c
 // upscaler_set_log_level(level)
 0  // None - No output
-1  // Error - Only errors
+1  // Error - Only errors (default)
 2  // Warn  - Warnings and errors
-3  // Info  - Info, warnings, errors (default)
+3  // Info  - Info, warnings, errors
 4  // Debug - Verbose debug output
 ```
 

@@ -28,10 +28,16 @@ public:
 Thrown on API errors. Contains error code for programmatic handling.
 
 ```cpp
+// init_from_file / init_from_buffer return bool and do not throw
+if (!ctx.init_from_file("model.gguf")) {
+    std::cerr << "Model not found or invalid\n";
+}
+
+// Processing methods throw UpscalerError on failure
 try {
-    ctx.init_from_file("model.gguf");
+    ctx.process(input, N, H, W, C, output);
 } catch (const upscaler::UpscalerError& e) {
-    if (e.code() == UPSCALER_ERROR_MODEL_LOAD_FAILED) {
+    if (e.code() == UPSCALER_ERROR_GRAPH_COMPUTE_FAILED) {
         // Handle specifically
     }
     std::cerr << "Error: " << e.what() << " (code: " << e.code() << ")\n";
@@ -138,7 +144,7 @@ public:
 int main() {
     try {
         upscaler::Context ctx;
-        ctx.init_from_file("model.gguf", upscaler::UPSCALER_BACKEND_AUTO);
+        ctx.init_from_file("model.gguf", UPSCALER_BACKEND_AUTO);
         
         std::cout << "Model: " << ctx.get_model_type() << "\n";
         std::cout << "Scale: " << ctx.get_scale_factor() << "x\n";
@@ -174,9 +180,9 @@ tiling.tile_overlap = 32;
 tiling.batch_size = 1;
 
 upscaler::ProcessOptions options;
-options.scale_mode = upscaler::UPSCALER_SCALE_MODE_BICUBIC;
-options.input_dtype = upscaler::UPSCALER_DTYPE_UINT8;
-options.output_dtype = upscaler::UPSCALER_DTYPE_UINT8;
+options.scale_mode = UPSCALER_SCALE_MODE_BICUBIC;
+options.input_dtype = UPSCALER_DTYPE_UINT8;
+options.output_dtype = UPSCALER_DTYPE_UINT8;
 options.tiling = tiling;
 options.progress_callback = [](float progress) -> int {
     std::cout << "Progress: " << (progress * 100) << "%\n";
@@ -184,7 +190,11 @@ options.progress_callback = [](float progress) -> int {
 };
 
 std::vector<uint8_t> input = load_image_uint8("input.png");
-std::vector<uint8_t> output;
+
+// process_with_options writes through a raw pointer: pre-size the buffer
+int scale = ctx.get_scale_factor();
+int out_c = ctx.get_output_channels();
+std::vector<uint8_t> output(1 * (1024 * scale) * (1024 * scale) * out_c);
 
 ctx.process_with_options(input.data(), 1, 1024, 1024, 3, output.data(), options);
 ```
@@ -265,6 +275,8 @@ struct ProcessOptions {
     upscaler_dtype output_dtype = UPSCALER_DTYPE_FLOAT32;
     std::optional<TilingConfig> tiling;
     std::function<int(float)> progress_callback;  // Return 0 to cancel
+    int out_H = 0;  // 0 = derive from model scale
+    int out_W = 0;
     
     // Convert to C options struct
     upscaler_process_options to_c_options() const;
@@ -278,7 +290,7 @@ struct ProcessOptions {
 ```cpp
 // Device enumeration
 std::vector<upscaler_device_info> devices = 
-    upscaler::Context::enumerate_devices(upscaler::UPSCALER_BACKEND_VULKAN);
+    upscaler::Context::enumerate_devices(UPSCALER_BACKEND_VULKAN);
 
 for (const auto& dev : devices) {
     std::cout << "Device " << dev.device_id << ": " << dev.name 
@@ -296,7 +308,7 @@ upscaler::Context::set_log_level(3);  // Info
 std::cout << "Version: " << upscaler::Context::version() << "\n";
 
 // String conversions
-std::string backend_name = upscaler::Context::backend_type_name(upscaler::UPSCALER_BACKEND_VULKAN);
+std::string backend_name = upscaler::Context::backend_type_name(UPSCALER_BACKEND_VULKAN);
 std::string error_name = upscaler::Context::error_code_name(UPSCALER_ERROR_MODEL_LOAD_FAILED);
 ```
 
@@ -367,11 +379,16 @@ for (const auto& dev : devices) {
 
 ## Error Handling
 
-All methods that can fail throw `UpscalerError` on failure:
+All methods that can fail throw `UpscalerError` on failure, except `init_from_file` and
+`init_from_buffer`, which return `bool` and never throw:
 
 ```cpp
+// init_from_file returns bool and does not throw: check the result directly
+if (!ctx.init_from_file("model.gguf")) {
+    std::cerr << "Failed to load model\n";
+}
+
 try {
-    ctx.init_from_file("model.gguf");
     ctx.process(input, N, H, W, C, output);
     ctx.wait();
 } catch (const upscaler::UpscalerError& e) {
@@ -481,7 +498,7 @@ int main(int argc, char** argv) {
     try {
         // Initialize
         upscaler::Context ctx;
-        ctx.init_from_file(argv[1], upscaler::UPSCALER_BACKEND_AUTO);
+        ctx.init_from_file(argv[1], UPSCALER_BACKEND_AUTO);
         
         std::cout << "Backend: " << ctx.get_backend_name() << "\n";
         std::cout << "Scale: " << ctx.get_scale_factor() << "x\n";
@@ -499,15 +516,17 @@ int main(int argc, char** argv) {
             return 1;
         };
         
-        std::vector<float> output;
-        ctx.process_with_options(input.data(), 1, h, w, c, output.data(), options);
-        std::cout << "\n";
-        
-        // Save output
+        // process_with_options writes through a raw pointer: pre-size the buffer
         int scale = ctx.get_scale_factor();
         int out_w = w * scale;
         int out_h = h * scale;
         int out_c = ctx.get_output_channels();
+        std::vector<float> output(1 * out_h * out_w * out_c);
+
+        ctx.process_with_options(input.data(), 1, h, w, c, output.data(), options);
+        std::cout << "\n";
+        
+        // Save output
         save_ppm_float(argv[3], out_w, out_h, out_c, output.data());
         
         std::cout << "Output saved to " << argv[3] << " (" << out_w << "x" << out_h << ")\n";
@@ -526,14 +545,17 @@ int main(int argc, char** argv) {
 ## Interoperability with C API
 
 ```cpp
-// Get raw C context pointer (advanced)
-struct upscaler_context* c_ctx = ctx.native_handle();  // Not directly exposed
+// Context does not expose its underlying C context: ctx_ is private and there
+// is no public accessor. Use the Context methods, which wrap the C API:
+ctx.print_info();
 
-// But you can use C API functions directly:
-upscaler_print_info(ctx.native_handle());  // If you add accessor
-
-// Or use C API for features not yet wrapped
-extern "C" int upscaler_process_with_options(...);
+// For features not yet wrapped, manage a C context yourself:
+struct upscaler_context* c_ctx =
+    upscaler_init_from_file("model.gguf", UPSCALER_BACKEND_AUTO, -1);
+if (c_ctx) {
+    upscaler_print_info(c_ctx);
+    upscaler_free(c_ctx);
+}
 ```
 
 ---
