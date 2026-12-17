@@ -16,7 +16,7 @@ import pytest
 import upscaler
 
 try:
-    from upscaler.ctypes_bindings.exceptions import UpscalerError as BlendUpscalerError
+    from upscaler.ctypes.exceptions import UpscalerError as BlendUpscalerError
 except ImportError:  # pragma: no cover - same fallback as test_perf_items.py
     BlendUpscalerError = upscaler.UpscalerError
 
@@ -212,7 +212,8 @@ def test_one_shot_blend_closes_primary_before_loading_secondary(monkeypatch):
     """The one-shot utils own both contexts: the primary must be closed
     (freeing its weights/tile caches) before the secondary is created, so
     only one model is resident at a time on memory-tight devices."""
-    from upscaler.ctypes_bindings import utils as upscaler_utils
+    pytest.importorskip("upscaler.ctypes")  # upscaler-ctypes/ é dev-only (gitignored)
+    from upscaler.ctypes import utils as upscaler_utils
 
     events = []
 

@@ -154,7 +154,8 @@ def test_realplksr_1x(realplksr_model_path: str, lib_path: Optional[str] = None)
 def test_ctypes_backend(model_path: str, lib_path: str = None):
     """Test ctypes backend directly."""
     print("\n=== Testing ctypes backend ===")
-    from upscaler.ctypes_bindings import (
+    pytest.importorskip("upscaler.ctypes")  # upscaler-ctypes/ é dev-only (gitignored)
+    from upscaler.ctypes import (
         UpscalerContext,
         ScaleMode,
         BackendType,
@@ -279,7 +280,7 @@ def test_pybind11_backend(model_path: str):
     """Test pybind11 backend directly."""
     print("\n=== Testing pybind11 backend ===")
     try:
-        from upscaler.pybind11._upscaler import (
+        from upscaler._upscaler import (
             Context,
             ScaleMode,
             BackendType,
@@ -530,7 +531,7 @@ def test_pil_integration():
     """Test PIL image loading/saving if available."""
     print("\n=== Testing PIL integration ===")
     try:
-        from upscaler.ctypes_bindings import load_image, save_image, upscale_file
+        from upscaler.ctypes import load_image, save_image, upscale_file
 
         print("PIL integration available")
         # Note: We don't actually test file I/O here to avoid needing test files
@@ -543,7 +544,7 @@ def test_config_system():
     """Test configuration system."""
     print("\n=== Testing config system ===")
     try:
-        from upscaler.ctypes_bindings import (
+        from upscaler.ctypes import (
             UpscalerConfig,
             TilingDefaults,
             BackendConfig,
@@ -583,7 +584,7 @@ def test_exceptions():
     """Test new exception hierarchy."""
     print("\n=== Testing exception hierarchy ===")
     try:
-        from upscaler.ctypes_bindings.exceptions import (
+        from upscaler.ctypes.exceptions import (
             UpscalerError,
             ModelLoadError,
             BackendError,
@@ -617,7 +618,7 @@ def test_type_hints():
     """Test that type hints work correctly."""
     print("\n=== Testing type hints ===")
     try:
-        from upscaler.ctypes_bindings.enums import (
+        from upscaler.ctypes.enums import (
             ModelTypeLiteral,
             BackendTypeLiteral,
             ScaleModeLiteral,
@@ -663,6 +664,9 @@ MODEL_PATH = sys.argv[1]
 READY_PATH = sys.argv[2]
 READY2_PATH = sys.argv[3]
 
+if os.environ.get("UPSCALER_BINDING") == "ctypes" and getattr(upscaler, "__binding__", None) != "ctypes":
+    print("SKIP-CTYPES-UNAVAILABLE", flush=True)
+    raise SystemExit(0)
 if os.environ.get("UPSCALER_BINDING") == "pybind11" and getattr(upscaler, "__binding__", None) != "pybind11":
     print("SKIP-PYBIND-UNAVAILABLE", flush=True)
     raise SystemExit(0)
@@ -776,6 +780,8 @@ def test_ctrl_c_cancels_blocking_upscale(model_path, tmp_path, binding):
 
     if "SKIP-PYBIND-UNAVAILABLE" in out:
         pytest.skip("pybind11 module not built in this environment")
+    if "SKIP-CTYPES-UNAVAILABLE" in out:
+        pytest.skip("upscaler-ctypes/ (dev-only ctypes binding) not present")
     assert "CANCELLED:CancellationError" in out, f"child output:\n{out}"
     assert "SECOND-OK" in out, f"processing after cancel failed:\n{out}"
     assert "RESTORED-OK" in out, f"default SIGINT handler not restored:\n{out}"

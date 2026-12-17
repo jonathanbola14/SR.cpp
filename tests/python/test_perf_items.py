@@ -46,7 +46,7 @@ import upscaler  # noqa: E402
 # The ctypes context raises exceptions.UpscalerError, which is a distinct
 # class from the unified top-level export; cancel tests must match this one.
 try:
-    from upscaler.ctypes_bindings.exceptions import (
+    from upscaler.ctypes.exceptions import (
         UpscalerError as CtypesUpscalerError,
     )
 except Exception:  # pragma: no cover - fallback if bindings layout changes
