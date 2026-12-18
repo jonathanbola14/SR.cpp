@@ -233,6 +233,10 @@ UPSCALER_CONV_AVX2_TARGET static void conv2d_direct_tile_avx2(const Conv2dDirect
 {
     constexpr int64_t P = K / 2;
     const float *in_n = s.input + n * s.in_n;
+    // OCB=8 keeps 2*OCB accumulators plus the input vectors and the weight
+    // broadcast live: 19 YMM values on a 16-register AVX2 file, so some
+    // spills are unavoidable. The blocking is tuned empirically - benchmark
+    // before changing OCB or the tile width.
     __m256 acc[OCB][2];
     for (int oc = 0; oc < OCB; oc++)
     {
@@ -413,6 +417,10 @@ UPSCALER_CONV_AVX2_TARGET static void conv2d_direct_unit_avx2(const Conv2dDirect
         // OCB=8 measured fastest on Zen3 (SRVGG 256x256: 542ms vs 668ms at
         // OCB=4 and 605ms at OCB=16): halving the input loads per FMA wins
         // more than the extra accumulator pressure costs.
+        // Re-measured on Ryzen 5 5600GT (Zen3, 12 threads, CPU backend,
+        // realesr-general-x4v3, min/median of 9): 256x256 453/458ms at OCB=8
+        // vs 484/489ms at OCB=6; 192x192 a tie (235-239/238-243 vs
+        // 226-235/237-240). OCB=6 gives no consistent win, so keep 8.
         case 8:
             interior ? conv2d_direct_tile_avx2<8, K, PACKED>(s, oc_begin, n, y, tx)
                      : conv2d_direct_tile_edge_avx2<8, K, PACKED>(s, oc_begin, n, y, tx);
@@ -627,7 +635,9 @@ static void conv2d_direct_custom_op(struct ggml_tensor *dst, int ith, int nth, v
     if (epi->act == CONV2D_ACT_PRELU)
     {
         const struct ggml_tensor *slope = dst->src[3];
-        GGML_ASSERT(slope && slope->type == GGML_TYPE_F32 && ggml_is_contiguous(slope));
+        GGML_ASSERT(slope && slope->type == GGML_TYPE_F32 && ggml_is_contiguous(slope) &&
+                    slope->ne[0] == 1 && slope->ne[1] == 1 && slope->ne[2] == dst->ne[2] &&
+                    slope->ne[3] == 1);
         s.prelu_slope = (const float *)slope->data;
     }
     if (epi->packed)
@@ -638,7 +648,9 @@ static void conv2d_direct_custom_op(struct ggml_tensor *dst, int ith, int nth, v
     if (epi->has_bias)
     {
         const struct ggml_tensor *bias = dst->src[2];
-        GGML_ASSERT(bias && bias->type == GGML_TYPE_F32 && ggml_is_contiguous(bias));
+        GGML_ASSERT(bias && bias->type == GGML_TYPE_F32 && ggml_is_contiguous(bias) &&
+                    bias->ne[0] == 1 && bias->ne[1] == 1 && bias->ne[2] == dst->ne[2] &&
+                    bias->ne[3] == 1);
         s.bias = (const float *)bias->data;
     }
 
@@ -957,6 +969,85 @@ static struct ggml_tensor *conv2d_direct_apply_activation(struct ggml_tensor *x,
     return x;
 }
 
+static bool conv2d_direct_bias_ok(const struct ggml_tensor *bias,
+                                  const struct ggml_tensor *weight)
+{
+    return bias == nullptr ||
+           (bias->type == GGML_TYPE_F32 && ggml_is_contiguous(bias) && bias->ne[0] == 1 &&
+            bias->ne[1] == 1 && bias->ne[2] == weight->ne[3] && bias->ne[3] == 1);
+}
+
+static bool conv2d_direct_slope_ok(const struct ggml_tensor *slope,
+                                   const struct ggml_tensor *weight)
+{
+    return slope == nullptr ||
+           (slope->type == GGML_TYPE_F32 && ggml_is_contiguous(slope) && slope->ne[0] == 1 &&
+            slope->ne[1] == 1 && slope->ne[2] == weight->ne[3] && slope->ne[3] == 1);
+}
+
+// Single source of truth for the fused-epilogue selection and the CPU direct
+// kernel gate. apply_conv2d_direct_fused_impl() and the public
+// upscaler_conv2d_direct_can_pack() predicate both call this, so the packing
+// decision made by the arch builders and the kernel gate cannot drift.
+static bool conv2d_direct_fast_path(struct upscaler_context *uctx,
+                                   const struct ggml_tensor *input,
+                                   const struct ggml_tensor *weight, int64_t pad,
+                                   const struct ggml_tensor *bias,
+                                   const struct ggml_tensor *slope, int act, float alpha,
+                                   bool packed, const Conv2dEpilogue **epi_out)
+{
+    const bool bias_ok = conv2d_direct_bias_ok(bias, weight);
+    const bool slope_ok = conv2d_direct_slope_ok(slope, weight);
+    const Conv2dEpilogue *epi = nullptr;
+    if (act == CONV2D_ACT_PRELU && slope_ok && slope)
+    {
+        if (packed)
+        {
+            epi = (bias && bias_ok) ? &kEpiPackedBiasPreLu : &kEpiPackedPreLu;
+        }
+        else
+        {
+            epi = (bias && bias_ok) ? &kEpiBiasPreLu : &kEpiPreLu;
+        }
+    }
+    else if (packed)
+    {
+        if (act == CONV2D_ACT_NONE)
+        {
+            epi = (bias && bias_ok) ? &kEpiPackedBias : &kEpiPackedNone;
+        }
+        else if (act == CONV2D_ACT_LEAKY_RELU && alpha == 0.2f)
+        {
+            epi = (bias && bias_ok) ? &kEpiPackedBiasLeaky02 : &kEpiPackedLeaky02;
+        }
+        // Any other activation has no packed instantiation; the caller
+        // (apply_conv2d_direct_fused_impl) aborts if it still asked for packed.
+    }
+    else if (bias_ok)
+    {
+        epi = conv2d_direct_epilogue_for(bias != nullptr, act, alpha);
+    }
+    if (epi_out)
+    {
+        *epi_out = epi;
+    }
+    return epi && uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
+           input->type == GGML_TYPE_F32 && weight->type == GGML_TYPE_F32 &&
+           ggml_is_contiguous(input) && ggml_is_contiguous(weight) &&
+           weight->ne[0] == weight->ne[1] && weight->ne[0] >= 1 &&
+           (weight->ne[0] <= 11 || weight->ne[0] == 17) && (weight->ne[0] % 2 == 1) &&
+           pad == weight->ne[0] / 2 && weight->ne[2] == input->ne[2] && weight->ne[3] >= 1 &&
+           input->ne[3] >= 1 && bias_ok;
+}
+
+bool upscaler_conv2d_direct_can_pack(struct upscaler_context *uctx, struct ggml_tensor *input,
+                                    struct ggml_tensor *weight, int pad,
+                                    struct ggml_tensor *bias, struct ggml_tensor *slope, int act,
+                                    float alpha)
+{
+    return conv2d_direct_fast_path(uctx, input, weight, pad, bias, slope, act, alpha, true, nullptr);
+}
+
 static struct ggml_tensor *
 apply_conv2d_direct_fused_impl(struct upscaler_context *uctx, struct ggml_context *ctx,
                                struct ggml_tensor *input, struct ggml_tensor *weight, int64_t pad,
@@ -975,55 +1066,14 @@ apply_conv2d_direct_fused_impl(struct upscaler_context *uctx, struct ggml_contex
     // The fused epilogue (bias + activation) fires on the same gate, with
     // the bias as a third custom-op source (shape [1,1,OC,1]) and a static
     // Conv2dEpilogue descriptor as userdata.
-    const bool bias_ok =
-        bias == nullptr ||
-        (bias->type == GGML_TYPE_F32 && ggml_is_contiguous(bias) && bias->ne[0] == 1 &&
-         bias->ne[1] == 1 && bias->ne[2] == weight->ne[3] && bias->ne[3] == 1);
-    const bool slope_ok =
-        slope == nullptr ||
-        (slope->type == GGML_TYPE_F32 && ggml_is_contiguous(slope) && slope->ne[0] == 1 &&
-         slope->ne[1] == 1 && slope->ne[2] == weight->ne[3] && slope->ne[3] == 1);
     const Conv2dEpilogue *epi = nullptr;
-    if (act == CONV2D_ACT_PRELU && slope_ok && slope)
-    {
-        if (packed)
-        {
-            epi = bias ? &kEpiPackedBiasPreLu : &kEpiPackedPreLu;
-        }
-        else
-        {
-            epi = bias ? &kEpiBiasPreLu : &kEpiPreLu;
-        }
-    }
-    else if (packed)
-    {
-        if (act == CONV2D_ACT_NONE)
-        {
-            epi = bias ? &kEpiPackedBias : &kEpiPackedNone;
-        }
-        else if (act == CONV2D_ACT_LEAKY_RELU && alpha == 0.2f)
-        {
-            epi = bias ? &kEpiPackedBiasLeaky02 : &kEpiPackedLeaky02;
-        }
-        else
-        {
-            GGML_ASSERT(false && "packed epilogue: unsupported activation");
-        }
-    }
-    else
-    {
-        epi = bias_ok ? conv2d_direct_epilogue_for(bias != nullptr, act, alpha) : nullptr;
-    }
-    const bool fast_cpu = epi && uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
-                          input->type == GGML_TYPE_F32 && weight->type == GGML_TYPE_F32 &&
-                          ggml_is_contiguous(input) && ggml_is_contiguous(weight) &&
-                          weight->ne[0] == weight->ne[1] && weight->ne[0] >= 1 &&
-                          (weight->ne[0] <= 11 || weight->ne[0] == 17) &&
-                          (weight->ne[0] % 2 == 1) && pad == weight->ne[0] / 2 &&
-                          weight->ne[3] >= 1 && input->ne[3] >= 1;
+    const bool fast_cpu = conv2d_direct_fast_path(uctx, input, weight, pad, bias, slope, act, alpha,
+                                                 packed, &epi);
     if (packed)
     {
-        GGML_ASSERT(fast_cpu);
+        // A packed weight can only be consumed by the packed kernel; the
+        // builders must ask upscaler_conv2d_direct_can_pack() before packing.
+        GGML_ASSERT(fast_cpu && "packed conv2d_direct: CPU direct-kernel gate did not fire");
     }
     if (fast_cpu)
     {

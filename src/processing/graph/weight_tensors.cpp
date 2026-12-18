@@ -23,19 +23,12 @@
 #define UPSCALER_PRELU_AVX2_TARGET
 #endif
 
-std::vector<WeightInfo> g_weight_infos;
+// Thread-local so concurrent graph builds on different contexts (the Python
+// bindings release the GIL) never share the pending-weight list. Arch
+// builders that still reference g_weight_infos directly get this thread's.
+thread_local std::vector<WeightInfo> g_weight_infos;
 
-// Thread-local weight infos to support concurrent processing
-thread_local std::vector<WeightInfo> *tl_weight_infos = nullptr;
-
-std::vector<WeightInfo> &get_weight_infos()
-{
-    if (!tl_weight_infos)
-    {
-        tl_weight_infos = &g_weight_infos;
-    }
-    return *tl_weight_infos;
-}
+std::vector<WeightInfo> &get_weight_infos() { return g_weight_infos; }
 
 // GGUF dimensions are reversed from the NumPy shape; ggml convolutions expect
 // [KW, KH, IC, OC] in ne[0..3].
@@ -136,7 +129,7 @@ UPSCALER_PRELU_AVX2_TARGET static void prelu_bias_row_avx2(float *dst_row, const
 }
 #endif
 
-// Fused bias+PReLU kernel (CPU, F32, contiguous, in-place):
+// Fused bias+PReLU kernel (CPU, F32, contiguous, non-in-place):
 // dst = prelu(a + bias_c) with per-channel slope/bias (slope/bias tensors are
 // [1, 1, C, 1] in ggml layout [W, H, C, N]). Work is partitioned by rows
 // (ne[1] * ne[2] * ne[3]) across ith/nth threads.
@@ -184,10 +177,11 @@ struct ggml_tensor *apply_prelu(struct upscaler_context *uctx, struct ggml_conte
                                 struct ggml_tensor *input, struct ggml_tensor *weight,
                                 struct ggml_tensor *bias)
 {
-    // Fast path: one fused in-place pass instead of add+relu+sub+mul+add
-    // (5 full-tensor sweeps per layer). Custom ops only exist on the CPU
-    // backend (no scheduler splits graphs by backend), so other backends
-    // keep the portable decomposition below with identical semantics.
+    // Fast path: one fused pass instead of add+relu+sub+mul+add (5 full-tensor
+    // sweeps per layer). Non-in-place: `input` may have other consumers in the
+    // graph, so the kernel must never write into it. Custom ops only exist on
+    // the CPU backend (no scheduler splits graphs by backend), so other
+    // backends keep the portable decomposition below with identical semantics.
     const bool fused_cpu = uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) && bias &&
                            input->type == GGML_TYPE_F32 && weight->type == GGML_TYPE_F32 &&
                            bias->type == GGML_TYPE_F32 && ggml_is_contiguous(input) &&
@@ -197,8 +191,8 @@ struct ggml_tensor *apply_prelu(struct upscaler_context *uctx, struct ggml_conte
                            bias->ne[3] == 1 && bias->ne[2] == input->ne[2];
     if (fused_cpu)
     {
-        return ggml_map_custom3_inplace(ctx, input, weight, bias, prelu_bias_custom3_op,
-                                        GGML_N_TASKS_MAX, NULL);
+        return ggml_map_custom3(ctx, input, weight, bias, prelu_bias_custom3_op,
+                                GGML_N_TASKS_MAX, NULL);
     }
 
     // Vulkan fast path: single GGML_OP_PRELU dispatch (one fused pass over

@@ -24,9 +24,12 @@ struct WeightInfo {
     int shared_entry = -1;
 };
 
-extern std::vector<WeightInfo> g_weight_infos;
-// Thread-local-aware accessor (defined in weight_tensors.cpp); used by the
-// weight-creation helpers, weight_loading.cpp and the dispatch clear.
+// One pending-weight list per thread: independent contexts may build graphs
+// concurrently (the Python bindings release the GIL), so a shared vector
+// would race. Arch builders that still reference g_weight_infos directly
+// see the current thread's list.
+extern thread_local std::vector<WeightInfo> g_weight_infos;
+// Accessor for the current thread's pending-weight list (weight_tensors.cpp).
 std::vector<WeightInfo> &get_weight_infos();
 
 struct ggml_tensor *create_weight_tensor(struct upscaler_context *uctx, struct ggml_context *compute_ctx, const char *name);
@@ -98,6 +101,15 @@ struct ggml_tensor *apply_conv2d_direct_fused(struct upscaler_context *uctx,
                                               struct ggml_tensor *weight, int64_t pad,
                                               struct ggml_tensor *bias,
                                               enum conv2d_direct_activation act, float alpha);
+// True when apply_conv2d_direct_packed() with the same arguments would take
+// the CPU direct-kernel fast path (and therefore when the weight may be
+// packed at upload). The arch builders must consult this before setting
+// WeightInfo::pack_direct_conv: packing a weight the kernel cannot consume
+// yields wrong results (release) or an assert abort (debug).
+bool upscaler_conv2d_direct_can_pack(struct upscaler_context *uctx, struct ggml_tensor *input,
+                                    struct ggml_tensor *weight, int pad,
+                                    struct ggml_tensor *bias, struct ggml_tensor *slope, int act,
+                                    float alpha);
 
 
 // Architecture-specific graph builders (runtime, weights not loaded yet)
