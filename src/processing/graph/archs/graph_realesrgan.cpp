@@ -1,6 +1,7 @@
 #include <ggml-cpu.h>
 
 #include <cstdio>
+#include <vector>
 
 #include "../graph_builders.h"
 
@@ -12,8 +13,12 @@ static struct ggml_tensor *esrgan_conv(struct upscaler_context *uctx, struct ggm
                                        struct ggml_tensor *b, enum conv2d_direct_activation act,
                                        float alpha)
 {
-    const bool packed = uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
-                        upscaler_cpu_has_avx2_fma() && w->ne[2] >= 16;
+    // Marking and the packed call must agree with the kernel gate exactly.
+    const bool packed =
+        uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
+        upscaler_cpu_has_avx2_fma() && w->ne[2] >= 16 &&
+        upscaler_conv2d_direct_can_pack(uctx, x, w, (int)(w->ne[0] / 2), b, nullptr, (int)act,
+                                       alpha);
     if (packed)
     {
         for (auto it = get_weight_infos().rbegin(); it != get_weight_infos().rend(); ++it)
@@ -66,7 +71,11 @@ static struct ggml_tensor *esrgan_pixel_unshuffle(struct ggml_context *ctx, stru
     const int64_t H = x->ne[1];
     const int64_t C = x->ne[2];
     const int64_t N = x->ne[3];
-    struct ggml_tensor *result = nullptr;
+    // Collect the strided sub-image views, then combine them with a balanced
+    // pairwise concat tree: sequential concat re-copies the growing result at
+    // every step (O(n^2) copied elements), a tree is O(n log n).
+    std::vector<struct ggml_tensor *> parts;
+    parts.reserve((size_t)(C * r * r));
     for (int64_t c = 0; c < C; c++)
     {
         for (int64_t dy = 0; dy < r; dy++)
@@ -77,11 +86,32 @@ static struct ggml_tensor *esrgan_pixel_unshuffle(struct ggml_context *ctx, stru
                     ggml_view_4d(ctx, x, W / r, H / r, 1, N, r * x->nb[1], x->nb[2], x->nb[3],
                                  dx * x->nb[0] + dy * x->nb[1] + c * x->nb[2]);
                 v->nb[0] = (size_t)(r * (int64_t)x->nb[0]);
-                result = result ? ggml_concat(ctx, result, v, 2) : v;
+                parts.push_back(v);
             }
         }
     }
-    return ggml_cont(ctx, result);
+    if (parts.empty())
+    {
+        return nullptr;
+    }
+    while (parts.size() > 1)
+    {
+        std::vector<struct ggml_tensor *> next;
+        next.reserve((parts.size() + 1) / 2);
+        for (size_t i = 0; i + 1 < parts.size(); i += 2)
+        {
+            next.push_back(ggml_concat(ctx, parts[i], parts[i + 1], 2));
+        }
+        if (parts.size() % 2 == 1)
+        {
+            next.push_back(parts.back());
+        }
+        parts.swap(next);
+    }
+    // ggml_concat produces a fresh, contiguous tensor; only the single-view
+    // edge case (C*r*r == 1) keeps the strided view layout.
+    struct ggml_tensor *result = parts[0];
+    return ggml_is_contiguous(result) ? result : ggml_cont(ctx, result);
 }
 
 static struct ggml_tensor *esrgan_rdb(struct upscaler_context *uctx, struct ggml_context *ctx,

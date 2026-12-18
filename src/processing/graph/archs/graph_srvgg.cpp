@@ -25,15 +25,6 @@ struct ggml_cgraph *build_srvgg_graph_runtime(
         if (!weight || !bias) {
             return NULL;
         }
-        const bool packed = packed_base && weight->ne[2] >= 16;
-        if (packed) {
-            for (auto it = get_weight_infos().rbegin(); it != get_weight_infos().rend(); ++it) {
-                if (it->dst_tensor == weight) {
-                    it->pack_direct_conv = true;
-                    break;
-                }
-            }
-        }
         char activation_name[32];
         snprintf(activation_name, sizeof(activation_name), "body.%d.weight",
                  layer + 1);
@@ -41,6 +32,21 @@ struct ggml_cgraph *build_srvgg_graph_runtime(
             create_prelu_tensor(uctx, ctx, activation_name, weight->ne[3]);
         if (!activation) {
             return NULL;
+        }
+        // The packing decision must match the kernel gate exactly (same input,
+        // pad, bias, slope, activation); upscaler_conv2d_direct_can_pack() is
+        // the shared predicate the packed kernel asserts at build time.
+        const bool packed =
+            packed_base && weight->ne[2] >= 16 &&
+            upscaler_conv2d_direct_can_pack(uctx, x, weight, (int)(weight->ne[0] / 2), bias,
+                                           activation, (int)CONV2D_ACT_PRELU, 0.0f);
+        if (packed) {
+            for (auto it = get_weight_infos().rbegin(); it != get_weight_infos().rend(); ++it) {
+                if (it->dst_tensor == weight) {
+                    it->pack_direct_conv = true;
+                    break;
+                }
+            }
         }
         // Conv + bias + PReLU fused into the direct kernel epilogue on
         // CPU (packed when eligible); decomposed elsewhere.

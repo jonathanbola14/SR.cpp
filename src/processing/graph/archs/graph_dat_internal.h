@@ -33,7 +33,7 @@ ggml_tensor *dat_constant(ggml_context *ctx, ggml_type type, const std::vector<i
     info.dst_tensor = tensor;
     info.constant_data.resize(values.size() * sizeof(T));
     std::memcpy(info.constant_data.data(), values.data(), info.constant_data.size());
-    g_weight_infos.push_back(std::move(info));
+    get_weight_infos().push_back(std::move(info));
     return tensor;
 }
 ggml_tensor *dat_linear(upscaler_context *uctx, ggml_context *ctx, ggml_tensor *x,

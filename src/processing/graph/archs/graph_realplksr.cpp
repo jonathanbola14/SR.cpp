@@ -53,8 +53,12 @@ static struct ggml_tensor *realplksr_conv(struct upscaler_context *uctx, struct 
                                           struct ggml_tensor *x, struct ggml_tensor *w,
                                           struct ggml_tensor *b)
 {
-    const bool packed = uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
-                        upscaler_cpu_has_avx2_fma() && w->ne[2] >= 16;
+    // Marking and the packed call must agree with the kernel gate exactly.
+    const bool packed =
+        uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
+        upscaler_cpu_has_avx2_fma() && w->ne[2] >= 16 &&
+        upscaler_conv2d_direct_can_pack(uctx, x, w, (int)(w->ne[0] / 2), b, nullptr,
+                                       (int)CONV2D_ACT_NONE, 0.0f);
     if (packed)
     {
         for (auto it = get_weight_infos().rbegin(); it != get_weight_infos().rend(); ++it)
@@ -105,6 +109,27 @@ struct ggml_cgraph *build_realplksr_graph_runtime(struct upscaler_context *uctx,
     {
         fprintf(stderr, "Missing realplksr PLK blocks\n");
         return NULL;
+    }
+
+    // GroupNorm group count: neosr's realplksr defaults to 4, variants may
+    // differ. Read the optional GGUF metadata key (validated below against the
+    // channel count) instead of hardcoding it.
+    int64_t norm_groups = 4;
+    if (uctx->gguf_ctx)
+    {
+        const int64_t groups_key = gguf_find_key(uctx->gguf_ctx, "upscaler.norm_groups");
+        if (groups_key >= 0)
+        {
+            int64_t groups_value = 0;
+            if (!upscaler_gguf_get_int_checked(uctx->gguf_ctx, groups_key, 1, 1024,
+                                              &groups_value))
+            {
+                fprintf(stderr,
+                        "RealPLKSR graph: invalid upscaler.norm_groups metadata value\n");
+                return NULL;
+            }
+            norm_groups = groups_value;
+        }
     }
 
     for (int i = 1; i <= n_blocks; i++)
@@ -192,10 +217,18 @@ struct ggml_cgraph *build_realplksr_graph_runtime(struct upscaler_context *uctx,
         }
         x = realplksr_conv(uctx, ctx, x, rw, rb);
 
-        // Group norm + affine. neosr's realplksr defaults to norm_groups=4;
-        // ggml_group_norm normalizes without affine, so weight/bias are applied
-        // manually (broadcast over [W, H, C, N] as [1, 1, C, 1]).
-        x = ggml_group_norm(ctx, x, 4, 1e-5f);
+        // Group norm + affine. neosr's realplksr defaults to norm_groups=4
+        // (overridable via GGUF metadata); ggml_group_norm normalizes without
+        // affine, so weight/bias are applied manually (broadcast over
+        // [W, H, C, N] as [1, 1, C, 1]).
+        if (x->ne[2] % norm_groups != 0)
+        {
+            fprintf(stderr,
+                    "RealPLKSR graph: channel count %lld is not divisible by norm groups %lld\n",
+                    (long long)x->ne[2], (long long)norm_groups);
+            return NULL;
+        }
+        x = ggml_group_norm(ctx, x, (int)norm_groups, 1e-5f);
         snprintf(name, sizeof(name), "feats.%d.norm.weight", i);
         struct ggml_tensor *gw = create_bias_tensor(uctx, ctx, name);
         snprintf(name, sizeof(name), "feats.%d.norm.bias", i);

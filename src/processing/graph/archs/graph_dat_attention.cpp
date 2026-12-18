@@ -129,6 +129,11 @@ ggml_tensor *dat_spatial_attention(upscaler_context *uctx, ggml_context *ctx, gg
     DatWindowPlan plan1 =
         dat_make_window_plan(ctx, padded_width, padded_height, split_width, split_height,
                              shift_width, shift_height, batch, (plan_prefix + ".branch1").c_str());
+    if (!plan0.gather_indices || !plan0.restore_indices || !plan1.gather_indices ||
+        !plan1.restore_indices)
+    {
+        return nullptr;
+    }
 
     ggml_tensor *q0 = dat_slice_channels(ctx, q, 0, half_channels);
     ggml_tensor *q1 = dat_slice_channels(ctx, q, half_channels, half_channels);

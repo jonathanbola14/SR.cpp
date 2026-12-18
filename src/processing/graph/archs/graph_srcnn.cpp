@@ -1,4 +1,5 @@
 #include "../graph_builders.h"
+#include <cstdio>
 #include <cstring>
 
 // SRCNN/FSRCNN/ESPCN/VDSR graph building
@@ -26,17 +27,30 @@ struct ggml_cgraph *build_srcnn_graph_runtime(struct upscaler_context *uctx, str
         if (w && b) {
             x = apply_conv2d_direct_fused(uctx, ctx, x, w, w->ne[0] / 2, b, CONV2D_ACT_RELU, 0.0f);
 
-            // More feature layers
-            for (int i = 1; i < 10; i++) {
+            // More feature layers: probe by presence instead of a fixed
+            // count; a hole (a later layer exists) is an unsupported layout.
+            char probe[64];
+            for (int i = 1;; i++) {
+                snprintf(probe, sizeof(probe), "features.%d.weight", i);
+                if (!ggml_get_tensor(uctx->model_ctx, probe)) {
+                    snprintf(probe, sizeof(probe), "features.%d.weight", i + 1);
+                    if (ggml_get_tensor(uctx->model_ctx, probe)) {
+                        fprintf(stderr, "SRCNN graph: unsupported feature depth (missing layer %d)\n", i);
+                        return NULL;
+                    }
+                    break;
+                }
                 char w_name[64], b_name[64];
                 snprintf(w_name, sizeof(w_name), "features.%d.weight", i);
                 snprintf(b_name, sizeof(b_name), "features.%d.bias", i);
                 struct ggml_tensor *fw = create_weight_tensor(uctx, ctx, w_name);
                 struct ggml_tensor *fb = create_bias_tensor(uctx, ctx, b_name);
-                if (fw && fb) {
-                    x = apply_conv2d_direct_fused(uctx, ctx, x, fw, fw->ne[0] / 2, fb,
-                                                  CONV2D_ACT_RELU, 0.0f);
+                if (!fw || !fb) {
+                    fprintf(stderr, "SRCNN graph: incomplete feature layer %d weights\n", i);
+                    return NULL;
                 }
+                x = apply_conv2d_direct_fused(uctx, ctx, x, fw, fw->ne[0] / 2, fb,
+                                              CONV2D_ACT_RELU, 0.0f);
             }
 
             // Sub-pixel convolution (upsampling)
@@ -58,19 +72,39 @@ struct ggml_cgraph *build_srcnn_graph_runtime(struct upscaler_context *uctx, str
         if (w && b) {
             x = apply_conv2d_direct_fused(uctx, ctx, x, w, w->ne[0] / 2, b, CONV2D_ACT_RELU, 0.0f);
 
-            // Middle layers (FSRCNN has 1x1 convs, VDSR has many 3x3 convs)
-            for (int i = 2; i < 20; i++) {
+            // Middle layers (FSRCNN has 1x1 convs, VDSR has many 3x3 convs).
+            // Collect the existing indices first so the last conv is detected
+            // by the absence of the next one instead of a hardcoded index.
+            std::vector<int> conv_indices;
+            char probe[64];
+            for (int i = 2;; i++) {
+                snprintf(probe, sizeof(probe), "conv%d.weight", i);
+                if (!ggml_get_tensor(uctx->model_ctx, probe)) {
+                    snprintf(probe, sizeof(probe), "conv%d.weight", i + 1);
+                    if (ggml_get_tensor(uctx->model_ctx, probe)) {
+                        fprintf(stderr, "SRCNN graph: unsupported conv depth (missing conv%d)\n", i);
+                        return NULL;
+                    }
+                    break;
+                }
+                conv_indices.push_back(i);
+            }
+            for (size_t index = 0; index < conv_indices.size(); index++) {
+                const int i = conv_indices[index];
                 char w_name[64], b_name[64];
                 snprintf(w_name, sizeof(w_name), "conv%d.weight", i);
                 snprintf(b_name, sizeof(b_name), "conv%d.bias", i);
                 struct ggml_tensor *fw = create_weight_tensor(uctx, ctx, w_name);
                 struct ggml_tensor *fb = create_bias_tensor(uctx, ctx, b_name);
-                if (fw && fb) {
-                    // No ReLU after last conv (i == 19).
-                    x = apply_conv2d_direct_fused(
-                        uctx, ctx, x, fw, fw->ne[0] / 2, fb,
-                        i < 19 ? CONV2D_ACT_RELU : CONV2D_ACT_NONE, 0.0f);
+                if (!fw || !fb) {
+                    fprintf(stderr, "SRCNN graph: incomplete conv%d weights\n", i);
+                    return NULL;
                 }
+                // No ReLU after the last conv.
+                const bool is_last = index + 1 == conv_indices.size();
+                x = apply_conv2d_direct_fused(
+                    uctx, ctx, x, fw, fw->ne[0] / 2, fb,
+                    is_last ? CONV2D_ACT_NONE : CONV2D_ACT_RELU, 0.0f);
             }
         }
     }

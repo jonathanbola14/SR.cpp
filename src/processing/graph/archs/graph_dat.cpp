@@ -300,8 +300,11 @@ struct ggml_cgraph *build_dat_graph_runtime(struct upscaler_context *uctx, struc
             std::fprintf(stderr, "DAT graph: missing upsample stage %d weights\n", stage);
             return nullptr;
         }
-        const bool use_packed = uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
-                                upscaler_cpu_has_avx2_fma() && weight->ne[2] >= 16;
+        const bool use_packed =
+            uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
+            upscaler_cpu_has_avx2_fma() && weight->ne[2] >= 16 &&
+            upscaler_conv2d_direct_can_pack(uctx, x, weight, (int)(weight->ne[0] / 2), bias,
+                                           nullptr, (int)CONV2D_ACT_NONE, 0.0f);
         if (use_packed)
         {
             for (auto it = get_weight_infos().rbegin(); it != get_weight_infos().rend(); ++it)

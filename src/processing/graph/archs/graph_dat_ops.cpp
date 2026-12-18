@@ -41,7 +41,7 @@ ggml_tensor *dat_parameter(upscaler_context *uctx, ggml_context *ctx, const std:
 
     ggml_tensor *dst = ggml_new_tensor(ctx, src->type, ggml_n_dims(src), src->ne);
     ggml_set_name(dst, name.c_str());
-    g_weight_infos.push_back({dst, src, false, {}});
+    get_weight_infos().push_back({dst, src, false, {}});
     return dst;
 }
 
@@ -258,9 +258,11 @@ namespace
             // Upload-time packing (CPU+AVX2, IC>=16): skipped for folded
             // weights, whose constant_data upload takes precedence in the
             // loader and would leave packed bytes unread as packed.
-            const bool use_packed = !folded && uctx && uctx->backend &&
-                                    ggml_backend_is_cpu(uctx->backend) &&
-                                    upscaler_cpu_has_avx2_fma() && weight->ne[2] >= 16;
+            const bool use_packed =
+                !folded && uctx && uctx->backend && ggml_backend_is_cpu(uctx->backend) &&
+                upscaler_cpu_has_avx2_fma() && weight->ne[2] >= 16 &&
+                upscaler_conv2d_direct_can_pack(uctx, image, weight, (int)pad_w, bias, nullptr,
+                                               (int)CONV2D_ACT_NONE, 0.0f);
             if (use_packed)
             {
                 for (auto it = get_weight_infos().rbegin(); it != get_weight_infos().rend(); ++it)
@@ -387,6 +389,19 @@ DatWindowPlan dat_make_window_plan(ggml_context *ctx, int width, int height, int
                                    int window_width, int shift_height, int shift_width, int batch,
                                    const char *prefix)
 {
+    // The gather/restore index tensors are declared with width*height entries,
+    // so the window grid must cover the whole plane exactly. Integer division
+    // with a remainder would leave the constant partly uninitialized (load
+    // failure / garbage indices), so reject it explicitly.
+    if (window_height <= 0 || window_width <= 0 || width <= 0 || height <= 0 ||
+        width % window_width != 0 || height % window_height != 0)
+    {
+        std::fprintf(stderr,
+                     "DAT graph: attention window %dx%d does not divide padded plane %dx%d\n",
+                     window_width, window_height, width, height);
+        return {nullptr, nullptr, nullptr, 0, 0};
+    }
+
     const int window_tokens = window_height * window_width;
     const int windows_y = height / window_height;
     const int windows_x = width / window_width;
