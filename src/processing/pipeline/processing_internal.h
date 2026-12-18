@@ -44,12 +44,14 @@ bool upscaler_store_model_output(struct upscaler_context *ctx, struct ggml_tenso
 // output tensor (plane stride model_plane_rows*model_W); tile stitching
 // passes a full tile buffer (model_y0=0, model_plane_rows=model_H), the
 // sync IO path passes a rebased band buffer (packed: model_y0 is the first
-// input row of the band; direct: model_y0 == band_y0).
+// input row of the band; direct: model_y0 == band_y0). `input` is the
+// residual source indexed from input row `input_y0` (0 for a full-frame
+// input; the band's first input row when `input` holds only the band).
 bool upscaler_store_model_output_band(struct upscaler_context *ctx,
                                       struct ggml_tensor *output_tensor, const float *model_output,
                                       const float *input, int N, int H, int W, int C, int out_H,
                                       int out_W, float *output, int band_y0, int band_rows,
-                                      int model_y0, int model_plane_rows);
+                                      int model_y0, int model_plane_rows, int input_y0);
 
 // ---- tile_graph.cpp ----
 size_t upscaler_compute_context_size(const struct upscaler_context *ctx);
@@ -66,6 +68,10 @@ struct upscaler_tile_graph
     struct ggml_tensor *input_tensor;
     struct ggml_tensor *output_tensor;
     ggml_backend_buffer_t weight_buffer;
+    // Shared-arena entry indices bound to this graph's weights (one per bound
+    // WeightInfo). Released when the graph is freed; empty when weight
+    // sharing is disabled.
+    std::vector<int> weight_entries;
     struct ggml_gallocr *allocr;
     struct ggml_backend_event *event;
     // Device bytes retained by this graph (gallocr arena + per-graph
@@ -79,13 +85,16 @@ struct upscaler_tile_graph
 };
 
 void upscaler_tile_graph_init(struct upscaler_tile_graph *tg);
-void upscaler_tile_graph_free(struct upscaler_tile_graph *tg);
+// ctx is needed to release the graph's shared-arena weight references; it
+// must outlive the tile graph (the cache lives on the context).
+void upscaler_tile_graph_free(struct upscaler_tile_graph *tg, struct upscaler_context *ctx);
 int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_context *ctx, int N,
                                 int src_h, int src_w, int C, int scale, upscaler_scale_mode mode,
                                 int batch_size);
 
 // Return a cached pre-built tile graph for the given shape, building (and caching)
-// it on a miss. Keyed by (N, src_w, src_h, C, scale, mode, effective batch).
+// it on a miss. Keyed by (src_w, src_h, C, scale, mode, effective batch) --
+// the effective batch already encodes N when tile batching is off.
 // The cache lives on the context and is bounded (see tile_graph.cpp); the
 // returned graph is owned by the cache and must not be freed by the caller.
 // On failure returns NULL and stores the error code in *out_result.
@@ -165,6 +174,7 @@ struct upscaler_tile_stitch_state
     struct upscaler_context *ctx;
     const upscaler_process_options *options;
     struct upscaler_async_slot *slots;
+    int num_slots;
     std::vector<std::vector<int>> *slot_tile_indices;
     const struct upscaler_tile_geometry *geom;
     void *output;
@@ -175,6 +185,13 @@ struct upscaler_tile_stitch_state
     // set from UPSCALER_FEATHER (default on when overlap > 0) in
     // process_tiled(). Requires row-major stitch order (see tile_stitch.cpp).
     bool feather_overlap;
+    // Scratch band buffers reused across tiles instead of malloc/free per
+    // tile: grown on demand by upscaler_stitch_tile, freed by process_tiled
+    // after the loop. Capacities are tracked so a larger tile only reallocs.
+    float *band_float;
+    size_t band_float_capacity; // in elements
+    char *converted_band;
+    size_t converted_band_capacity; // in bytes
 };
 
 int upscaler_find_tile_graph_idx(struct upscaler_tile_graph **tile_graphs, int num_unique_sizes,
@@ -188,6 +205,6 @@ void upscaler_prepare_tile(const struct upscaler_tile_geometry *geom, int tile_i
                            int *out_dst_h);
 // Downloads a completed tile, converts/stores it and stitches its core region
 // into state->output; clears the slot's output_ready flag when stitched.
-int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slot_idx, int tile_idx,
+int upscaler_stitch_tile(struct upscaler_tile_stitch_state *state, int slot_idx, int tile_idx,
                          int src_x, int src_y, int src_w, int src_h, int dst_x, int dst_y,
                          int dst_w, int dst_h);

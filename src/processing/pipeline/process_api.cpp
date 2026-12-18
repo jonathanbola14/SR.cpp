@@ -39,8 +39,17 @@ int upscaler_process(struct upscaler_context *ctx, const float *input, int N, in
         return UPSCALER_ERROR_CHANNEL_MISMATCH;
     }
 
-    int out_H = H * ctx->scale_factor;
-    int out_W = W * ctx->scale_factor;
+    const int scale = ctx->scale_factor;
+    const int64_t out_H64 = (int64_t)H * scale;
+    const int64_t out_W64 = (int64_t)W * scale;
+    if (out_H64 > INT_MAX || out_W64 > INT_MAX)
+    {
+        upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
+                           "Output dimensions overflow: H=%d, W=%d, scale=%d", H, W, scale);
+        return UPSCALER_ERROR_INVALID_ARGUMENT;
+    }
+    int out_H = (int)out_H64;
+    int out_W = (int)out_W64;
 
     return upscaler_process_ex(ctx, input, N, H, W, C, output, out_H, out_W,
                                UPSCALER_SCALE_MODE_BICUBIC);
@@ -89,7 +98,7 @@ namespace
             for (int y0 = 0; y0 < H; y0 += rows_per_band)
             {
                 const int rows = std::min(rows_per_band, H - y0);
-                const double t0 = upscaler_profile_now_ms();
+                const double t0 = upscaler_profile_enabled ? upscaler_profile_now_ms() : 0.0;
                 const float *band_base = (const float *)input + (((size_t)n * H + y0) * W) * C;
                 if (input_dtype != UPSCALER_DTYPE_FLOAT32)
                 {
@@ -155,7 +164,7 @@ namespace
                 for (int y0 = 0; y0 < out_H; y0 += rows_per_band)
                 {
                     const int rows = std::min(rows_per_band, out_H - y0);
-                    double t0 = upscaler_profile_now_ms();
+                    double t0 = upscaler_profile_enabled ? upscaler_profile_now_ms() : 0.0;
                     for (int c = 0; c < model_C; c++)
                     {
                         const size_t offset =
@@ -165,13 +174,13 @@ namespace
                     }
                     upscaler_profile_accum(&g_profile_data.output_download_ms, t0);
 
-                    t0 = upscaler_profile_now_ms();
+                    t0 = upscaler_profile_enabled ? upscaler_profile_now_ms() : 0.0;
                     uint8_t *band_out = (uint8_t *)output +
                                         (((size_t)n * out_H + y0) * out_W) * out_C * out_elem_bytes;
                     const bool ok = upscaler_store_model_output_band(
                         ctx, output_tensor, staging, (const float *)input, 1, H, W, C, out_H, out_W,
                         output_dtype == UPSCALER_DTYPE_FLOAT32 ? (float *)band_out : band_float, y0,
-                        rows, y0, rows);
+                        rows, y0, rows, 0);
                     upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
                     if (!ok)
                     {
@@ -197,7 +206,7 @@ namespace
             for (int y0 = 0; y0 < H; y0 += in_rows_per_band)
             {
                 const int rows = std::min(in_rows_per_band, H - y0);
-                double t0 = upscaler_profile_now_ms();
+                double t0 = upscaler_profile_enabled ? upscaler_profile_now_ms() : 0.0;
                 for (int pc = 0; pc < model_C; pc++)
                 {
                     const size_t offset = (((size_t)n * model_C + pc) * H + y0) * W * sizeof(float);
@@ -208,27 +217,28 @@ namespace
 
                 // Residual source for this band: the full-frame float input
                 // for F32 sources; for typed sources this band's rows
-                // converted into tmp, with the pointer rebased by -y0 rows
-                // (the band fn indexes full-frame coordinates, so band row
-                // y lands at tmp row y-y0).
+                // converted into tmp, indexed from input row y0 (input_y0
+                // below) instead of rebasing the pointer out of bounds.
                 const float *residual = (const float *)input + (size_t)n * H * W * C;
+                int input_y0 = 0;
                 if (input_dtype != UPSCALER_DTYPE_FLOAT32)
                 {
                     const void *src_block =
                         (const void *)((const uint8_t *)input +
                                        (((size_t)n * H + y0) * W) * C * in_elem_bytes);
                     upscaler_convert_input_to_float32(src_block, tmp, 1, rows, W, C, input_dtype);
-                    residual = tmp - (size_t)y0 * W * C;
+                    residual = tmp;
+                    input_y0 = y0;
                 }
 
-                t0 = upscaler_profile_now_ms();
+                t0 = upscaler_profile_enabled ? upscaler_profile_now_ms() : 0.0;
                 uint8_t *band_out =
                     (uint8_t *)output +
                     (((size_t)n * out_H + (size_t)y0 * scale) * out_W) * out_C * out_elem_bytes;
                 const bool ok = upscaler_store_model_output_band(
                     ctx, output_tensor, staging, residual, 1, H, W, C, out_H, out_W,
                     output_dtype == UPSCALER_DTYPE_FLOAT32 ? (float *)band_out : band_float,
-                    y0 * scale, rows * scale, y0, rows);
+                    y0 * scale, rows * scale, y0, rows, input_y0);
                 upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
                 if (!ok)
                 {
@@ -336,6 +346,11 @@ static int process_ex_impl(struct upscaler_context *ctx, const void *input,
             ggml_free(ctx->compute_ctx);
             ctx->compute_ctx = NULL;
         }
+        // Drop the old graph's arena references before rebuilding. Backend
+        // idle guarantee: the previous compute used the synchronous
+        // ggml_backend_graph_compute() (see below), which returns only when
+        // the backend has finished, and weight uploads are synchronous.
+        upscaler_release_cached_graph_weights(ctx);
         if (ctx->graph_weight_buffer)
         {
             ggml_backend_buffer_free(ctx->graph_weight_buffer);
@@ -377,7 +392,12 @@ static int process_ex_impl(struct upscaler_context *ctx, const void *input,
         // not reuse their memory for intermediate activations. Without this,
         // the first compute overwrites the weight buffers and every replay
         // of the cached graph reads garbage (mirror of tile_graph.cpp).
-        if (!upscaler_alloc_weight_buffer(ctx, &ctx->graph_weight_buffer))
+        if (!ctx->graph_weight_entries)
+        {
+            ctx->graph_weight_entries = new std::vector<int>();
+        }
+        if (!upscaler_alloc_weight_buffer(ctx, &ctx->graph_weight_buffer,
+                                          ctx->graph_weight_entries))
         {
             upscaler_clear_pending_weight_infos();
             upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
@@ -568,6 +588,7 @@ static int process_ex_impl(struct upscaler_context *ctx, const void *input,
             float *new_buf = (float *)realloc(ctx->scratch_input, tensor_size);
             if (!new_buf)
             {
+                free_io_buffers();
                 upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
                                    "Failed to allocate layout conversion buffers");
                 return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
@@ -592,6 +613,7 @@ static int process_ex_impl(struct upscaler_context *ctx, const void *input,
             float *new_buf = (float *)realloc(ctx->scratch_output, model_output_size);
             if (!new_buf)
             {
+                free_io_buffers();
                 upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,
                                    "Failed to allocate layout conversion buffers");
                 return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
@@ -771,12 +793,20 @@ int upscaler_process_with_options(struct upscaler_context *ctx, const void *inpu
                            "Explicit output size requires both out_H and out_W > 0");
         return UPSCALER_ERROR_INVALID_ARGUMENT;
     }
-    int out_H = options->out_H > 0 ? options->out_H : H * scale;
-    int out_W = options->out_W > 0 ? options->out_W : W * scale;
+    const int64_t scale_H64 = (int64_t)H * scale;
+    const int64_t scale_W64 = (int64_t)W * scale;
+    if (scale_H64 > INT_MAX || scale_W64 > INT_MAX)
+    {
+        upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
+                           "Output dimensions overflow: H=%d, W=%d, scale=%d", H, W, scale);
+        return UPSCALER_ERROR_INVALID_ARGUMENT;
+    }
+    int out_H = options->out_H > 0 ? options->out_H : (int)scale_H64;
+    int out_W = options->out_W > 0 ? options->out_W : (int)scale_W64;
 
     // The tiled pipeline always produces model-scale output; explicit
     // non-scale sizes are only meaningful on the process_ex path.
-    if (options->tiling && (out_H != H * scale || out_W != W * scale))
+    if (options->tiling && (out_H != (int)scale_H64 || out_W != (int)scale_W64))
     {
         upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
                            "Explicit output size is not supported with tiling");

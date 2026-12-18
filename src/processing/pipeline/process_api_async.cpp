@@ -62,6 +62,11 @@ int upscaler_process_async(struct upscaler_context *ctx, const float *input, int
         ggml_free(ctx->compute_ctx);
         ctx->compute_ctx = NULL;
     }
+    // Drop the previous async graph's arena references. Backend idle
+    // guarantee: async_pending was checked false above, so the last
+    // upscaler_wait()/upscaler_cancel() already synchronized the backend;
+    // weight uploads are synchronous.
+    upscaler_release_cached_graph_weights(ctx);
     if (ctx->graph_weight_buffer)
     {
         ggml_backend_buffer_free(ctx->graph_weight_buffer);
@@ -100,7 +105,11 @@ int upscaler_process_async(struct upscaler_context *ctx, const float *input, int
     // sharing is disabled) before gallocr sees the graph, mirroring the
     // sync path; repeat async calls then skip the upload entirely. The
     // previous graph's buffer was freed at entry above.
-    if (!upscaler_alloc_weight_buffer(ctx, &ctx->graph_weight_buffer))
+    if (!ctx->graph_weight_entries)
+    {
+        ctx->graph_weight_entries = new std::vector<int>();
+    }
+    if (!upscaler_alloc_weight_buffer(ctx, &ctx->graph_weight_buffer, ctx->graph_weight_entries))
     {
         upscaler_clear_pending_weight_infos();
         upscaler_set_error(UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED,

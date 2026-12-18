@@ -1,8 +1,12 @@
 // Tensor layout (NHWC <-> ggml) and dtype conversions
 #include <algorithm>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "processing_internal.h"
@@ -10,12 +14,169 @@
 namespace
 {
 
+    // Type-erased row range shared with the persistent pool below. The pool
+    // stores no callable of its own (each parallel_rows instantiation has a
+    // different lambda type), so a job is a trampoline plus the lambda's
+    // address, valid only while parallel_rows is on the stack.
+    struct RowJob
+    {
+        void (*run)(const void *ctx, int64_t begin, int64_t end);
+        const void *ctx;
+    };
+
+    template <typename F> void invoke_row_job(const void *ctx, int64_t begin, int64_t end)
+    {
+        (*static_cast<const F *>(ctx))(begin, end);
+    }
+
+    // Persistent worker pool for parallel_rows. parallel_rows is called once
+    // per band/tile, so spawning std::threads per call meant thousands of
+    // thread creations; these workers live for the process and only the row
+    // ranges change per job.
+    //
+    // One region runs at a time: region_mutex serializes callers (the async
+    // pipeline and Python threads with the GIL released) and a second caller
+    // simply waits. The pool's own mutex guards only the job handoff: workers
+    // wait for a generation bump, run their range and decrement pending; the
+    // caller runs its own share and waits on done_cv until pending hits zero.
+    class RowThreadPool
+    {
+      public:
+        RowThreadPool() = default;
+        RowThreadPool(const RowThreadPool &) = delete;
+        RowThreadPool &operator=(const RowThreadPool &) = delete;
+
+        ~RowThreadPool()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                shutdown_ = true;
+            }
+            cv_.notify_all();
+            for (auto &worker : workers_)
+            {
+                if (worker.joinable())
+                {
+                    worker.join();
+                }
+            }
+        }
+
+        // Grow to at most `desired` workers; never shrinks (the thread count
+        // may be raised later). Returns how many workers exist afterwards;
+        // thread creation failure leaves fewer (serial if none).
+        int ensure_workers(int desired)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            while ((int)workers_.size() < desired)
+            {
+                const int id = (int)workers_.size() + 1;
+                try
+                {
+                    // Seed the worker with the current generation so it does
+                    // not mistake a completed job for a new one.
+                    workers_.emplace_back(
+                        [this, id, gen = generation_]() { worker_loop(id, gen); });
+                }
+                catch (...)
+                {
+                    break;
+                }
+            }
+            return (int)workers_.size();
+        }
+
+        std::mutex &region_mutex() { return region_mutex_; }
+
+        // Run one region across `worker_count` workers plus the caller's own
+        // (first) range. The caller must hold region_mutex().
+        void run(int worker_count, RowJob job, int64_t rows_per_thread, int64_t total_rows)
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                job_ = job;
+                rows_per_thread_ = rows_per_thread;
+                total_rows_ = total_rows;
+                active_workers_ = worker_count;
+                pending_ = worker_count;
+                ++generation_;
+            }
+            cv_.notify_all();
+
+            job.run(job.ctx, 0, std::min(total_rows, rows_per_thread));
+
+            // done_cv_.wait releases mutex_, so workers can decrement pending.
+            std::unique_lock<std::mutex> lock(mutex_);
+            done_cv_.wait(lock, [this]() { return pending_ == 0; });
+        }
+
+      private:
+        void worker_loop(int id, uint64_t initial_generation)
+        {
+            uint64_t seen = initial_generation;
+            for (;;)
+            {
+                RowJob job;
+                int64_t begin = 0;
+                int64_t end = 0;
+                {
+                    std::unique_lock<std::mutex> lock(mutex_);
+                    cv_.wait(lock, [&]() { return shutdown_ || generation_ != seen; });
+                    if (shutdown_)
+                    {
+                        return;
+                    }
+                    seen = generation_;
+                    if (id > active_workers_)
+                    {
+                        continue; // Idle this region (thread count shrank)
+                    }
+                    job = job_;
+                    begin = (int64_t)id * rows_per_thread_;
+                    end = std::min(total_rows_, begin + rows_per_thread_);
+                }
+                // Empty ranges still decrement pending below.
+                if (begin < end)
+                {
+                    job.run(job.ctx, begin, end);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (--pending_ == 0)
+                    {
+                        done_cv_.notify_one();
+                    }
+                }
+            }
+        }
+
+        std::mutex region_mutex_;
+        std::mutex mutex_;
+        std::condition_variable cv_;
+        std::condition_variable done_cv_;
+        std::vector<std::thread> workers_;
+        RowJob job_{nullptr, nullptr};
+        int64_t rows_per_thread_ = 0;
+        int64_t total_rows_ = 0;
+        int active_workers_ = 0;
+        int pending_ = 0;
+        uint64_t generation_ = 0;
+        bool shutdown_ = false;
+    };
+
+    RowThreadPool &row_thread_pool()
+    {
+        // Function-local static: workers are joined cleanly at exit.
+        static RowThreadPool pool;
+        return pool;
+    }
+
     // Run fn(begin, end) over [0, total_rows) partitioned into contiguous row
-    // chunks across threads when the total element count is large enough to
-    // amortize thread creation. fn must write disjoint ranges (all callers
+    // chunks across the persistent pool when the total element count is large
+    // enough to amortize dispatch. fn must write disjoint ranges (all callers
     // here are elementwise layout conversions), so results are bit-identical
-    // to the serial loops. Falls back to fully serial execution if thread
-    // creation fails partway (rewriting a range is idempotent).
+    // to the serial loops. Falls back to fully serial execution when no worker
+    // thread is available and when thread creation fails.
     template <typename F> void parallel_rows(int64_t total_rows, int64_t elems_per_row, F &&fn)
     {
         const int64_t total_elems = total_rows * elems_per_row;
@@ -26,37 +187,24 @@ namespace
             return;
         }
         n_threads = std::min(n_threads, total_rows);
-        const int64_t rows_per_thread = (total_rows + n_threads - 1) / n_threads;
 
-        std::vector<std::thread> workers;
-        workers.reserve((size_t)(n_threads - 1));
-        try
+        RowThreadPool &pool = row_thread_pool();
+        std::lock_guard<std::mutex> region(pool.region_mutex());
+
+        const int workers = pool.ensure_workers((int)(n_threads - 1));
+        if (workers <= 0)
         {
-            for (int64_t t = 1; t < n_threads; t++)
-            {
-                const int64_t begin = t * rows_per_thread;
-                const int64_t end = std::min(total_rows, begin + rows_per_thread);
-                if (begin >= end)
-                {
-                    break;
-                }
-                workers.emplace_back([&fn, begin, end]() { fn(begin, end); });
-            }
-        }
-        catch (...)
-        {
-            for (auto &worker : workers)
-            {
-                worker.join();
-            }
             fn(0, total_rows);
             return;
         }
-        fn(0, std::min(total_rows, rows_per_thread));
-        for (auto &worker : workers)
-        {
-            worker.join();
-        }
+        // Use at most the workers that actually exist; recompute the partition
+        // from the real thread count so ranges stay disjoint and complete.
+        n_threads = std::min<int64_t>(n_threads, (int64_t)workers + 1);
+        const int64_t rows_per_thread = (total_rows + n_threads - 1) / n_threads;
+
+        using Fn = std::remove_reference_t<F>;
+        RowJob job{&invoke_row_job<Fn>, std::addressof(fn)};
+        pool.run((int)(n_threads - 1), job, rows_per_thread, total_rows);
     }
 
 } // namespace
@@ -171,7 +319,7 @@ bool upscaler_store_model_output_band(struct upscaler_context *ctx,
                                       struct ggml_tensor *output_tensor, const float *model_output,
                                       const float *input, int N, int H, int W, int C, int out_H,
                                       int out_W, float *output, int band_y0, int band_rows,
-                                      int model_y0, int model_plane_rows)
+                                      int model_y0, int model_plane_rows, int input_y0)
 {
     const int model_W = (int)output_tensor->ne[0];
     const int model_H = (int)output_tensor->ne[1];
@@ -179,7 +327,8 @@ bool upscaler_store_model_output_band(struct upscaler_context *ctx,
     const int model_N = (int)output_tensor->ne[3];
 
     if (model_N < N || band_y0 < 0 || band_rows <= 0 || band_y0 + band_rows > out_H ||
-        model_y0 < 0 || model_plane_rows <= 0 || model_y0 + model_plane_rows > model_H)
+        model_y0 < 0 || model_plane_rows <= 0 || model_y0 + model_plane_rows > model_H ||
+        input_y0 < 0 || input_y0 > H)
     {
         return false;
     }
@@ -244,7 +393,8 @@ bool upscaler_store_model_output_band(struct upscaler_context *ctx,
                 const int64_t y = in_row_begin + row % in_rows;
                 for (int x = 0; x < W; x++)
                 {
-                    const size_t input_base = ((size_t)n * H * W + (size_t)y * W + x) * C;
+                    const size_t input_base =
+                        ((size_t)n * H * W + (size_t)(y - input_y0) * W + x) * C;
                     for (int dy = 0; dy < scale; dy++)
                     {
                         const int64_t out_y = y * scale + dy;
@@ -353,33 +503,59 @@ void upscaler_convert_output_from_float32(const float *input, void *output, int 
             for (size_t i = 0; i < total; i++)
             {
                 float f = input[i];
-                uint32_t f32 = *(uint32_t *)&f;
-                uint32_t sign = (f32 >> 31) & 0x1;
-                uint32_t exp = (f32 >> 23) & 0xFF;
-                uint32_t mant = f32 & 0x7FFFFF;
-                uint16_t h;
-                if (exp == 0)
+                const uint32_t f32 = *(uint32_t *)&f;
+                const uint32_t sign = (f32 >> 31) & 0x1;
+                const uint32_t exp = (f32 >> 23) & 0xFF;
+                const uint32_t mant = f32 & 0x7FFFFF;
+                uint16_t h = (uint16_t)(sign << 15);
+                if (exp == 255)
                 {
-                    h = sign << 15;
-                }
-                else if (exp == 255)
-                {
-                    h = (sign << 15) | 0x7C00 | (mant >> 13);
+                    // Inf/NaN: keep the top mantissa bits and force a NaN to
+                    // stay non-zero after truncation.
+                    h |= 0x7C00;
+                    if (mant)
+                    {
+                        h |= (uint16_t)(0x200 | (mant >> 13));
+                    }
                 }
                 else
                 {
-                    int newexp = (int)exp - 127 + 15;
-                    if (newexp <= 0)
+                    const int newexp = (int)exp - 127 + 15;
+                    if (newexp >= 31)
                     {
-                        h = sign << 15;
+                        h |= 0x7C00; // overflow -> inf
                     }
-                    else if (newexp >= 31)
+                    else if (newexp <= 0)
                     {
-                        h = (sign << 15) | 0x7C00;
+                        // Subnormal half (or zero), mirroring the careful
+                        // handling of the F16->F32 input path: shift the
+                        // implicit-1 mantissa and round to nearest even.
+                        // Below half the smallest subnormal, round to zero.
+                        if (newexp >= -10)
+                        {
+                            const uint32_t m = mant | 0x800000;
+                            const int shift = 14 - newexp; // 14..24
+                            uint32_t q = m >> shift;
+                            const uint32_t rem = m & ((1u << shift) - 1);
+                            const uint32_t halfway = 1u << (shift - 1);
+                            if (rem > halfway || (rem == halfway && (q & 1)))
+                            {
+                                q++;
+                            }
+                            h |= (uint16_t)q; // q may reach 0x400 (min normal)
+                        }
                     }
                     else
                     {
-                        h = (sign << 15) | (newexp << 10) | (mant >> 13);
+                        uint32_t q = mant >> 13;
+                        const uint32_t rem = mant & 0x1FFF;
+                        if (rem > 0x1000 || (rem == 0x1000 && (q & 1)))
+                        {
+                            q++;
+                        }
+                        // q can carry into the exponent (0x400): that is the
+                        // next exponent, or inf at the top of the range.
+                        h |= (uint16_t)((newexp << 10) + q);
                     }
                 }
                 dst[i] = h;

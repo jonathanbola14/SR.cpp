@@ -65,9 +65,29 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
         return UPSCALER_ERROR_INVALID_ARGUMENT;
     }
 
+    // Tile batching packs batch_size frames into the graph's 4th dimension
+    // (tile_graph.cpp: tile_batch = batch_size when batching), so it cannot be
+    // combined with multi-frame input N > 1: the upload would carry N times
+    // the tensor's element count and ggml's size assert aborts. Reject it
+    // instead of silently truncating.
+    if (N > 1 && options->tiling->batch_size > 1)
+    {
+        upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
+                           "Tile batch_size > 1 is not supported with N > 1 (multi-frame input)");
+        return UPSCALER_ERROR_INVALID_ARGUMENT;
+    }
+
     int scale = ctx->scale_factor;
-    int out_H = H * scale;
-    int out_W = W * scale;
+    const int64_t out_H64 = (int64_t)H * scale;
+    const int64_t out_W64 = (int64_t)W * scale;
+    if (out_H64 > INT_MAX || out_W64 > INT_MAX)
+    {
+        upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
+                           "Output dimensions overflow: H=%d, W=%d, scale=%d", H, W, scale);
+        return UPSCALER_ERROR_INVALID_ARGUMENT;
+    }
+    int out_H = (int)out_H64;
+    int out_W = (int)out_W64;
     int out_C = ctx->output_channels;
 
     // Calculate tile grid by coverage: smallest n with (n-1)*step + tile >= dim.
@@ -264,6 +284,7 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     stitch_state.ctx = ctx;
     stitch_state.options = options;
     stitch_state.slots = slots;
+    stitch_state.num_slots = num_slots;
     stitch_state.slot_tile_indices = &slot_tile_indices;
     stitch_state.geom = &tile_geom;
     stitch_state.output = output;
@@ -556,6 +577,9 @@ int upscaler_process_tiled(struct upscaler_context *ctx, const void *input, int 
     free(slots);
     // Tile graphs are owned by the context cache; do not free them here.
     free(tile_input);
+    // Scratch band buffers reused across tiles by the stitcher.
+    free(stitch_state.band_float);
+    free(stitch_state.converted_band);
 
     upscaler_profile_finalize();
 

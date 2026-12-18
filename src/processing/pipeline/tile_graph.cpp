@@ -30,8 +30,15 @@ void upscaler_tile_graph_init(struct upscaler_tile_graph *tg)
     tg->busy_slot = NULL;
 }
 
-void upscaler_tile_graph_free(struct upscaler_tile_graph *tg)
+void upscaler_tile_graph_free(struct upscaler_tile_graph *tg, struct upscaler_context *ctx)
 {
+    // Release the shared-arena weight references before the graph's tensors
+    // and weight buffer go away. Backend-idle guarantee at the call sites:
+    // LRU eviction and cache teardown both call ggml_backend_synchronize()
+    // first (see upscaler_tile_graph_cache_get_or_prepare /
+    // upscaler_free_tile_graph_cache); the prepare-failure path has submitted
+    // no compute and weight uploads are synchronous tensor_set copies.
+    upscaler_release_shared_weights(ctx, &tg->weight_entries);
     if (tg->event)
     {
         ggml_backend_event_free(tg->event);
@@ -103,7 +110,7 @@ int upscaler_tile_graph_prepare(struct upscaler_tile_graph *tg, struct upscaler_
 
     // Allocate persistent buffer for weights/constants so gallocr does not reuse
     // their memory for intermediate activations across tile runs.
-    if (!upscaler_alloc_weight_buffer(ctx, &tg->weight_buffer))
+    if (!upscaler_alloc_weight_buffer(ctx, &tg->weight_buffer, &tg->weight_entries))
     {
         upscaler_clear_pending_weight_infos();
         return UPSCALER_ERROR_MEMORY_ALLOCATION_FAILED;
@@ -181,7 +188,6 @@ static constexpr size_t UPSCALER_TILE_GRAPH_CACHE_MAX = 4;
 
 struct upscaler_tile_graph_cache_entry
 {
-    int N;
     int src_w;
     int src_h;
     int C;
@@ -231,9 +237,12 @@ upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, in
     }
 
     const int graph_batch = (batch_size > 1) ? batch_size : N;
+    // N is not part of the key: the graph shape only depends on graph_batch
+    // (which equals N when not batching), so entries stay shareable across
+    // calls with different frame counts.
     for (auto &entry : cache->entries)
     {
-        if (entry.N == N && entry.src_w == src_w && entry.src_h == src_h && entry.C == C &&
+        if (entry.src_w == src_w && entry.src_h == src_h && entry.C == C &&
             entry.scale == scale && entry.graph_batch == graph_batch && entry.mode == mode)
         {
             entry.last_use = ++cache->tick;
@@ -321,7 +330,7 @@ upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, in
         {
             ggml_backend_synchronize(ctx->backend);
         }
-        upscaler_tile_graph_free(cache->entries[lru_idx].graph);
+        upscaler_tile_graph_free(cache->entries[lru_idx].graph, ctx);
         delete cache->entries[lru_idx].graph;
         cache->entries.erase(cache->entries.begin() + lru_idx);
         total_bytes -= std::min(total_bytes, victim_bytes);
@@ -334,13 +343,13 @@ upscaler_tile_graph_cache_get_or_prepare(struct upscaler_context *ctx, int N, in
     int result = upscaler_tile_graph_prepare(tg, ctx, N, src_h, src_w, C, scale, mode, batch_size);
     if (result != UPSCALER_SUCCESS)
     {
-        upscaler_tile_graph_free(tg);
+        upscaler_tile_graph_free(tg, ctx);
         delete tg;
         *out_result = result;
         return NULL;
     }
 
-    cache->entries.push_back({N, src_w, src_h, C, scale, graph_batch, mode, ++cache->tick, tg});
+    cache->entries.push_back({src_w, src_h, C, scale, graph_batch, mode, ++cache->tick, tg});
     *out_result = UPSCALER_SUCCESS;
     return tg;
 }
@@ -365,7 +374,7 @@ void upscaler_free_tile_graph_cache(struct upscaler_context *ctx)
     {
         if (entry.graph)
         {
-            upscaler_tile_graph_free(entry.graph);
+            upscaler_tile_graph_free(entry.graph, ctx);
             delete entry.graph;
         }
     }

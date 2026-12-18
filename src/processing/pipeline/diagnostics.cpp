@@ -50,6 +50,11 @@ void upscaler_profile_finalize(void)
             g_profile_data.build_ms + g_profile_data.galloc_ms + g_profile_data.weight_upload_ms +
                 g_profile_data.input_upload_ms + g_profile_data.compute_ms +
                 g_profile_data.output_download_ms + g_profile_data.stitch_ms);
+    // Reset for the next call: leaving it enabled made only the first
+    // non-tiled call print (own_profile = !enabled) and every later call
+    // accumulate into this data forever. The next call re-reads the env var.
+    upscaler_profile_enabled = false;
+    g_profile_data = {};
 }
 
 // Debug helper: dump tensors tagged with a "dbg." name (see graph_dat.cpp).

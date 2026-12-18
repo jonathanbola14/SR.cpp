@@ -147,7 +147,7 @@ void upscaler_prepare_tile(const struct upscaler_tile_geometry *geom, int tile_i
     }
 }
 
-int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slot_idx, int tile_idx,
+int upscaler_stitch_tile(struct upscaler_tile_stitch_state *state, int slot_idx, int tile_idx,
                          int src_x, int src_y, int src_w, int src_h, int dst_x, int dst_y,
                          int dst_w, int dst_h)
 {
@@ -308,17 +308,35 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
     if (band_rows < 1)
         band_rows = 1;
 
-    float *float_band =
-        (float *)malloc((size_t)geom->N * band_rows * dst_w * channels * sizeof(float));
-    char *converted_band = dtype != UPSCALER_DTYPE_FLOAT32
-                               ? (char *)malloc((size_t)geom->N * band_rows * dst_w * channels * es)
-                               : NULL;
+    float *float_band = state->band_float;
+    const size_t band_elements = (size_t)geom->N * band_rows * dst_w * channels;
+    if (!float_band || band_elements > state->band_float_capacity)
+    {
+        free(float_band);
+        float_band = (float *)malloc(band_elements * sizeof(float));
+        state->band_float = float_band;
+        state->band_float_capacity = float_band ? band_elements : 0;
+    }
+    char *converted_band = NULL;
+    if (dtype != UPSCALER_DTYPE_FLOAT32)
+    {
+        converted_band = state->converted_band;
+        const size_t converted_bytes = band_elements * es;
+        if (!converted_band || converted_bytes > state->converted_band_capacity)
+        {
+            free(converted_band);
+            converted_band = (char *)malloc(converted_bytes);
+            state->converted_band = converted_band;
+            state->converted_band_capacity = converted_band ? converted_bytes : 0;
+        }
+    }
     float *retry_full = NULL;
     auto free_bands = [&]()
     {
-        free(float_band);
-        free(converted_band);
+        // Reusable band buffers stay owned by the stitch state (freed by
+        // process_tiled); only the rare retry buffer is per-tile.
         free(retry_full);
+        retry_full = NULL;
     };
     if (!float_band || (dtype != UPSCALER_DTYPE_FLOAT32 && !converted_band))
     {
@@ -333,6 +351,17 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
             fprintf(stderr,
                     "Tiled graph produced non-finite output; retrying tiles with fresh graphs.\n");
             *state->reported_non_finite_tile = true;
+        }
+        // The retry below runs a synchronous process_ex, which reenters the
+        // context's shared sync graph cache (compute_ctx/allocr/scratch).
+        // Drain every other in-flight slot first so no async compute is still
+        // queued on the backend while that runs. Drained slots stay
+        // output_ready and are stitched (not recomputed) by the caller.
+        int drain_result = upscaler_async_drain_all(state->slots, state->num_slots, state->ctx);
+        if (drain_result != UPSCALER_SUCCESS)
+        {
+            free_bands();
+            return drain_result;
         }
         const size_t tile_output_bytes = (size_t)geom->N * dst_h * dst_w * channels * sizeof(float);
         retry_full = (float *)malloc(tile_output_bytes);
@@ -365,7 +394,66 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
         }
     };
 
-    double t0 = upscaler_profile_now_ms();
+    // Row-sized float scratches, allocated once per stitch call and reused for
+    // every row/band/tile: for UINT8/F16 the feather row is decoded in bulk,
+    // blended in float and encoded once, instead of one converter call per
+    // pixel per channel. FLOAT32 keeps the direct per-pixel path.
+    std::vector<float> src_scratch;
+    std::vector<float> dst_scratch;
+    if (feather && dtype != UPSCALER_DTYPE_FLOAT32)
+    {
+        src_scratch.resize((size_t)dst_w * channels);
+        dst_scratch.resize((size_t)dst_w * channels);
+    }
+    auto blend_row = [&](const char *src_row, char *dst_row, float wy)
+    {
+        if (dtype == UPSCALER_DTYPE_FLOAT32)
+        {
+            for (int x = 0; x < dst_w; x++)
+            {
+                const float wx = (x < left_zone) ? feather_ramp(x, left_zone) : 1.0f;
+                const float w = wx * wy;
+                if (w >= 1.0f)
+                    memcpy(dst_row + (size_t)x * pixel_bytes, src_row + (size_t)x * pixel_bytes,
+                           pixel_bytes);
+                else
+                    blend_pixel(src_row + (size_t)x * pixel_bytes,
+                                dst_row + (size_t)x * pixel_bytes, w);
+            }
+            return;
+        }
+        // Blended prefix: exactly the pixels with w < 1 (left fade when the row
+        // is fully weighted, the whole row under a top-band weight). The rest is
+        // a plain byte copy, matching the per-pixel memcpy fast path.
+        const int blend_end = (wy >= 1.0f) ? left_zone : dst_w;
+        if (blend_end > 0)
+        {
+            upscaler_convert_input_to_float32(src_row, src_scratch.data(), 1, 1, blend_end,
+                                              channels, dtype);
+            upscaler_convert_input_to_float32(dst_row, dst_scratch.data(), 1, 1, blend_end,
+                                              channels, dtype);
+            for (int x = 0; x < blend_end; x++)
+            {
+                const float wx = (x < left_zone) ? feather_ramp(x, left_zone) : 1.0f;
+                const float w = wx * wy;
+                for (int c = 0; c < channels; c++)
+                {
+                    const size_t idx = (size_t)x * channels + c;
+                    dst_scratch[idx] = (1.0f - w) * dst_scratch[idx] + w * src_scratch[idx];
+                }
+            }
+            upscaler_convert_output_from_float32(dst_scratch.data(), dst_row, 1, 1, blend_end,
+                                                 channels, dtype);
+        }
+        if (blend_end < dst_w)
+        {
+            memcpy(dst_row + (size_t)blend_end * pixel_bytes,
+                   src_row + (size_t)blend_end * pixel_bytes,
+                   (size_t)(dst_w - blend_end) * pixel_bytes);
+        }
+    };
+
+    double t0 = upscaler_profile_enabled ? upscaler_profile_now_ms() : 0.0;
     for (int band_y = 0; band_y < dst_h; band_y += band_rows)
     {
         const int cur_rows = std::min(band_rows, dst_h - band_y);
@@ -376,7 +464,7 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
             if (!upscaler_store_model_output_band(
                     state->ctx, out_tensor, ggml_tile_output, slot->input_buffer, geom->N, src_h,
                     src_w, geom->C, dst_h, dst_w, float_band, band_y, cur_rows, 0,
-                    (int)out_tensor->ne[1]))
+                    (int)out_tensor->ne[1], 0))
             {
                 upscaler_profile_accum(&g_profile_data.stitch_ms, t0);
                 free_bands();
@@ -429,39 +517,7 @@ int upscaler_stitch_tile(const struct upscaler_tile_stitch_state *state, int slo
                     char *dst_row = output_bytes +
                                     (((size_t)n * geom->out_H + dst_y + gy) * geom->out_W + dst_x) *
                                         pixel_bytes;
-                    if (wy >= 1.0f)
-                    {
-                        // Interior row: blend only the left band, memcpy the rest.
-                        for (int x = 0; x < left_zone; x++)
-                        {
-                            float w = feather_ramp(x, left_zone);
-                            if (w >= 1.0f)
-                                memcpy(dst_row + (size_t)x * pixel_bytes,
-                                       src_row + (size_t)x * pixel_bytes, pixel_bytes);
-                            else
-                                blend_pixel(src_row + (size_t)x * pixel_bytes,
-                                            dst_row + (size_t)x * pixel_bytes, w);
-                        }
-                        memcpy(dst_row + (size_t)left_zone * pixel_bytes,
-                               src_row + (size_t)left_zone * pixel_bytes,
-                               (size_t)(dst_w - left_zone) * pixel_bytes);
-                    }
-                    else
-                    {
-                        // Top band: blend against the tile above everywhere; the
-                        // left corner additionally fades by wx.
-                        for (int x = 0; x < dst_w; x++)
-                        {
-                            float wx = (x < left_zone) ? feather_ramp(x, left_zone) : 1.0f;
-                            float w = wx * wy;
-                            if (w >= 1.0f)
-                                memcpy(dst_row + (size_t)x * pixel_bytes,
-                                       src_row + (size_t)x * pixel_bytes, pixel_bytes);
-                            else
-                                blend_pixel(src_row + (size_t)x * pixel_bytes,
-                                            dst_row + (size_t)x * pixel_bytes, w);
-                        }
-                    }
+                    blend_row(src_row, dst_row, wy);
                 }
             }
         }

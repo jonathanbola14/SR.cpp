@@ -73,6 +73,7 @@ static size_t upscaler_compute_tile_memory(struct upscaler_context *ctx, int tw,
         ctx, tmp_ctx, input_tensor, th * scale, tw * scale, mode, batch);
     if (!graph)
     {
+        upscaler_clear_pending_weight_infos();
         ggml_free(tmp_ctx);
         return SIZE_MAX;
     }
@@ -81,6 +82,7 @@ static size_t upscaler_compute_tile_memory(struct upscaler_context *ctx, int tw,
         ggml_gallocr_new(ggml_backend_get_default_buffer_type(ctx->backend));
     if (!allocr)
     {
+        upscaler_clear_pending_weight_infos();
         ggml_free(tmp_ctx);
         return SIZE_MAX;
     }
@@ -96,6 +98,7 @@ static size_t upscaler_compute_tile_memory(struct upscaler_context *ctx, int tw,
     }
 
     ggml_gallocr_free(allocr);
+    upscaler_clear_pending_weight_infos();
     ggml_free(tmp_ctx);
     return mem_bytes;
 }
