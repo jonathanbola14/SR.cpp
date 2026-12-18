@@ -175,7 +175,8 @@ def upscale_large_image(input_path, output_path, model_path,
         ctx.load_model(model_path, backend=backend)
         scale = ctx.scale_factor  # pybind11: ctx.get_scale_factor()
 
-        print(f"Model: {ctx.model_type_name}, Scale: {scale}x")  # pybind11: get_model_type_name()
+        # pybind11: upscaler.model_type_name(ctx.get_model_type())
+        print(f"Model: {ctx.model_type_name}, Scale: {scale}x")
         print(f"Tiling: {tile_size}x{tile_size}, overlap={overlap}")
         print(f"Output will be: {w*scale}x{h*scale}")
         
@@ -367,12 +368,24 @@ The async pipeline overlaps CPU (input prep, stitching) with GPU (compute) using
 
 ## Shared Weight Arena (Automatic)
 
-Weights live in a per-context **shared weight arena**: one deduplicated,
-uploaded-once backend copy of every weight payload, reused by every tile graph
-instead of re-uploaded per graph build. It is active by default;
-`UPSCALER_SHARED_WEIGHTS=0` restores the old per-graph weight buffers.
+Weights live in a per-context **shared weight arena**
+(`src/processing/graph/weight_loading.cpp`): one deduplicated,
+uploaded-once backend copy of every weight payload per context. Each graph
+*binds* its weight tensors into arena slots instead of owning (and
+re-uploading) its own weight buffer, so different tile sizes reuse the same
+uploaded weights.
 
-See [Memory Management → Shared Weight Arena](../architecture/memory.md#shared-weight-arena).
+```python
+with upscaler.Context() as ctx:
+    ctx.load_model("realesrgan-x4.gguf")  # shared arena active by default
+
+    output = ctx.upscale_with_options(large_img, tiling=tiling)
+```
+
+Profiling shows `weight_upload=0.00` during tiling when the arena is hit —
+that means the weights were already uploaded once, *not* that they were
+uploaded at load time. Set `UPSCALER_SHARED_WEIGHTS=0` to restore the old
+per-graph buffers (a full upload per graph build).
 
 ---
 
@@ -435,8 +448,10 @@ print(should_use_tiling(7680, 4320, 4, 24576))  # True  (8K 4x = 6075 MB output,
 
 **Start with defaults** (512×512, overlap 32, batch 1) and adjust based on your GPU memory and image sizes.
 
-Relevant environment variables (`UPSCALER_TILE_GRAPH_CACHE_BYTES`,
-`UPSCALER_SHARED_WEIGHTS`, `UPSCALER_BANDED_IO`, `UPSCALER_SKIP_FINITE_CHECK`,
-`UPSCALER_FEATHER`, `UPSCALER_TILING_PERF_PROBE`, `UPSCALER_TILING_DEBUG`,
-`UPSCALER_PIPELINE_DEPTH`) are documented in
-[Configuration](configuration.md#environment-variables).
+Relevant environment variables (see [Configuration](configuration.md)):
+`UPSCALER_TILE_GRAPH_CACHE_BYTES` (tile-graph cache cap, default 512 MiB, `0`
+disables), `UPSCALER_SHARED_WEIGHTS=0` (per-graph weight buffers instead of
+the shared arena), `UPSCALER_BANDED_IO=0` (full-frame host IO in the
+non-tiled path), `UPSCALER_SKIP_FINITE_CHECK=1` (skip the per-tile
+non-finite scan + retry when stitching), and `UPSCALER_FEATHER=0` (legacy
+hard midpoint crop instead of feather blending).

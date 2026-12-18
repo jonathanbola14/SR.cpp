@@ -80,7 +80,7 @@ def calculate_optimal_tile_size(gpu_memory_mb, scale=4, channels=3,
     return (tile_size // 64) * 64
 
 # Example: 8GB GPU, 4x scale
-tile = calculate_optimal_tile_size(8192, scale=4)  # ~1024
+tile = calculate_optimal_tile_size(8192, scale=4)  # ~1792
 ```
 
 ---
@@ -114,25 +114,17 @@ class AsyncUpscaler:
         
         def worker():
             try:
-                if tiling or progress_callback:
-                    # Options on the async path are ctypes-only
-                    # (upscale_async_with_options); pybind11 has just upscale_async.
-                    self.ctx.upscale_async_with_options(
-                        img,
-                        tiling=tiling,
-                        progress_callback=progress_callback
-                    )
-                else:
-                    self.ctx.upscale_async(img)
-                
-                # Wait for completion
-                output = self.ctx.wait()
-                
+                # Tiling/progress live on the synchronous upscale_with_options
+                # in both bindings: pybind11 has no async-with-options method,
+                # and the ctypes upscale_async_with_options is a sync delegate
+                # whose result wait() cannot retrieve. This worker already
+                # runs on its own thread, so blocking here keeps the caller
+                # non-blocking and returns the result directly.
+                output = self.ctx.upscale_with_options(
+                    img, tiling=tiling, progress_callback=progress_callback
+                )
                 if not self.cancelled:
                     self.result = output
-            except upscaler.UpscalerError as e:
-                if not self.cancelled or e.code != upscaler.ErrorCode.PROGRESS_CANCELLED:
-                    self.error = e
             except Exception as e:
                 self.error = e
         

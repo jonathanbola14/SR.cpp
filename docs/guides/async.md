@@ -62,7 +62,7 @@ with upscaler.Context() as ctx:
     output = ctx.upscale_with_options(
         img,
         tiling=tiling,
-        progress_callback=lambda p: print(f"Progress: {p*100:.1f}%"),
+        progress_callback=lambda p: print(f"Progress: {p*100:.1f}%") or True,
     )
 ```
 
@@ -507,10 +507,12 @@ with upscaler.Context() as ctx:
     try:
         ctx.upscale_async(input_img)
         output = ctx.wait()
-    except upscaler.UpscalerError as e:
-        if e.code == upscaler.ErrorCode.PROGRESS_CANCELLED:
+    except Exception as e:
+        # ctypes raises UpscalerError (with .code); pybind11 raises RuntimeError.
+        code = getattr(e, "code", None)
+        if code == upscaler.ErrorCode.PROGRESS_CANCELLED:
             print("Operation was cancelled")
-        elif e.code == upscaler.ErrorCode.MEMORY_ALLOCATION_FAILED:
+        elif code == upscaler.ErrorCode.MEMORY_ALLOCATION_FAILED:
             print("Out of memory - try smaller tiles")
         else:
             print(f"Error: {e}")

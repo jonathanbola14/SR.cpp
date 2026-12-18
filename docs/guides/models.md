@@ -23,7 +23,7 @@ validated per architecture; `src/core/context_init.cpp`,
 
 | Key | Type | Required | Description |
 |-----|------|----------|-------------|
-| `upscaler.scale_factor` | UINT32 | yes | Scale factor, any `> 0` (1x … 16x in practice; see the note on scales below) |
+| `upscaler.scale_factor` | UINT32 | yes | Scale factor, any `> 0` (1x … 16x in practice; builder-enforced scales per arch below) |
 | `upscaler.input_channels` | UINT32 | no | Input channels; defaults to 3 (RGB) when absent |
 | `upscaler.output_channels` | UINT32 | no | Output channels; defaults to `upscaler.input_channels` when absent |
 | `general.architecture` | STRING | no | Architecture identifier (see table below). When absent, the model falls back to CUSTOM if `upscaler.scale_factor` exists, otherwise UNKNOWN |
@@ -41,33 +41,32 @@ validated per architecture; `src/core/context_init.cpp`,
 
 ## Supported Architectures
 
-The scale factor is **not** tied to the architecture: the loader reads
-`upscaler.scale_factor` from the GGUF and accepts any value `> 0`
-(`src/core/context_init.cpp`). The architecture string only selects the graph
-builder, so no per-architecture scale combinations are asserted here; only
-combinations with test evidence would be listed, and there are none. Other
-docs (e.g. `docs/api/enums.md`) that map architectures to "typical" scales
-should reference this file instead of restating them.
+The loader only requires `upscaler.scale_factor > 0`; the scales below are
+what each graph builder actually enforces at build time (verified against
+`src/processing/graph/archs/`). "Any" means the builder imposes no scale
+restriction and the architecture's pixel shuffle (or interpolation fallback)
+handles it.
 
-| Model type | GGUF `general.architecture` |
-|------------|-----------------------------|
-| Real-ESRGAN | `realesrgan` |
-| ESRGAN | `esrgan` |
-| SRVGG / Anime / Video | `srvgg`, `realesrgan-anime`, `realesrgan-video` |
-| HAT | `hat` |
-| RCAN | `rcan` |
-| SRCNN / FSRCNN / ESPCN / VDSR | `srcnn`, `fsrcnn`, `espcn`, `vdsr` |
-| SwinIR | `swinir` |
-| BasicVSR (video) | `basicvsr` |
-| IconVSR (video) | `iconvsr` |
-| Swin2SR | `swin2sr` |
-| Waifu2x | `waifu2x` |
-| DAT | `dat` |
-| RealPLKSR (denoise/restore) | `realplksr` |
-| Custom / Unknown | `custom` or missing (generic graph builder; see note under Custom) |
+| Model type | GGUF `general.architecture` | Builder-enforced scales |
+|------------|-----------------------------|-------------------------|
+| Real-ESRGAN | `realesrgan` | 1x, 2x, 4x |
+| ESRGAN | `esrgan` | 1x, 2x, 4x |
+| SRVGG / Anime / Video | `srvgg`, `realesrgan-anime`, `realesrgan-video` | Any (2x, 4x, 8x documented) |
+| HAT | `hat` | 1x only; SR scales are rejected (no pixel shuffle in the builder) |
+| RCAN | `rcan` | 1x only; SR scales are rejected (no pixel shuffle in the builder) |
+| SRCNN / FSRCNN / ESPCN / VDSR | `srcnn`, `fsrcnn`, `espcn`, `vdsr` | Any for SRCNN/FSRCNN/VDSR (interpolate to target size; 2x, 3x, 4x documented); ESPCN shuffle ratio is fixed by its weights |
+| SwinIR | `swinir` | Any; interpolation fallback (weights are not read) |
+| BasicVSR (video) | `basicvsr` | 1x only (no temporal propagation / pixel shuffle) |
+| IconVSR (video) | `iconvsr` | 1x only (delegates to BasicVSR) |
+| Swin2SR | `swin2sr` | 1x only (delegates to HAT; SR scales are rejected) |
+| Waifu2x | `waifu2x` | Any (2x documented) |
+| DAT | `dat` | 4x only (requires 3 input channels) |
+| RealPLKSR (denoise/restore) | `realplksr` | Any (1x documented) |
+| Custom / Unknown | `custom` or missing | Any (generic graph builder; see note under Custom) |
 
 ### Real-ESRGAN (`general.architecture = "realesrgan"`)
 - **Use case**: General photo enhancement, real-world images
+- **Scale factors**: 1x, 2x, 4x (the builder rejects any other scale)
 - **Models**: `realesrgan-x2`, `realesrgan-x4` — note `realesrgan-anime-x4`
   is **not** Real-ESRGAN: its `general.architecture` is `realesrgan-anime`,
   which maps to SRVGG (below)
@@ -77,32 +76,39 @@ should reference this file instead of restating them.
 
 ### ESRGAN (`general.architecture = "esrgan"`)
 - **Use case**: Anime, artwork, illustrations
+- **Scale factors**: 1x, 2x, 4x (the builder rejects any other scale)
 - **Models**: `ESRGAN_x4`, `ESRGAN_anime_x4`
 
 ### SRVGG (`general.architecture = "srvgg"`, `"realesrgan-anime"`, `"realesrgan-video"`)
 - **Use case**: Compact CNN (Real-ESRGAN anime/video variants, `realesr-general-x4v3`)
+- **Scale factors**: any `> 0` (no builder restriction; 2x, 4x, 8x documented)
 
 ### Waifu2x (`general.architecture = "waifu2x"`)
 - **Use case**: Anime-style images, noise reduction
+- **Scale factors**: any `> 0` (2x documented; other scales go through the interpolation path)
 - **Models**: `waifu2x_noise0`, `waifu2x_noise1`, `waifu2x_noise2`, `waifu2x_noise3`
 
 ### SwinIR (`general.architecture = "swinir"`)
 - **Use case**: Transformer-based, high quality
+- **Scale factors**: any `> 0`; this builder is an interpolation fallback and does not read the weights (2x, 4x, 8x documented)
 - **Models**: `swinir_light_x2`, `swinir_classical_sr_x4`
 
 ### RealPLKSR (`general.architecture = "realplksr"`)
 - **Use case**: Denoise/restoration (neosr partial large-kernel CNN, PLKBlock x28)
+- **Scale factors**: 1x documented (denoise); `upscaler.scale_factor = 1` is valid and the builder imposes no scale restriction
 - **Models**: `1xDeNoise_realplksr_otf`, `1xDeJPG_realplksr_otf`
 - Convert with:
   `.venv/bin/python scripts/convert_model.py --input model.pth --output model.gguf --arch realplksr --scale 1`
 - Notes: the global input residual is added inside the graph for 1x models, and
-  the GroupNorm uses `norm_groups=4` with `eps=1e-5` (neosr defaults).
+  the GroupNorm uses `norm_groups=4` with `eps=1e-5` (neosr defaults) unless the
+  GGUF carries `upscaler.norm_groups`.
 
 ### HAT (`general.architecture = "hat"`) / RCAN (`"rcan"`)
-- Hybrid Attention Transformer and Residual Channel Attention Network builders.
+- **Scale factors**: 1x only for consistent checkpoints. Super-resolution scales are rejected by the builder because pixel shuffle is not expressible with the available ggml ops; the graph validates channel compatibility and returns an error instead of producing a wrong result.
 
 ### SRCNN / FSRCNN / ESPCN / VDSR (`"srcnn"`, `"fsrcnn"`, `"espcn"`, `"vdsr"`)
 - All four strings map to the same builder (`UPSCALER_MODEL_SRCNN`)
+- **Scale factors**: any `> 0` (2x, 3x, 4x documented); the non-ESPCN branch interpolates to the requested scale
 - **Checkpoint layouts**: classic SRCNN (`features.*` → `map.*` → `reconstruction`),
   ESPCN (`features.*` → `upsample`/`deconv`/`pixel_shuffle`), and generic
   `conv1`, `conv2`, ... exports (FSRCNN/VDSR). An unrecognized layout is a graph
@@ -116,13 +122,13 @@ should reference this file instead of restating them.
   `.venv/bin/python scripts/convert_model.py --input models/SRCNN/srcnn_x4-T91-7c460643.pth --output models/SRCNN/srcnn_x4-T91-7c460643.gguf --arch srcnn --scale 4`
 
 ### BasicVSR (`"basicvsr"`) / IconVSR (`"iconvsr"`) — video
-- Video super-resolution builders.
+- **Scale factors**: 1x only. The builder implements no temporal propagation and no pixel shuffle, so other scales are rejected with an error rather than returning a wrong result.
 
 ### Swin2SR (`general.architecture = "swin2sr"`)
-- Delegates to the HAT builder.
+- **Scale factors**: 1x only (delegates to the HAT builder, which rejects SR scales because pixel shuffle is not expressible)
 
 ### DAT (`general.architecture = "dat"`)
-- Dual Attention Transformer.
+- **Scale factors**: 4x only (the builder requires `upscaler.scale_factor == 4` and 3 input channels)
 
 ### Custom
 - **Use case**: User-trained models

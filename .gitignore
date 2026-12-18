@@ -33,6 +33,7 @@ bindings/python/upscaler/_upscaler*.so
 *.ppm
 test_output_*
 assets/*_upscaled*.png
+assets/vlcsnap-*.png
 
 # Local model zoo: large binaries, downloaded or converted locally.
 # Nothing under models/ is versioned; canonical test model is generated
@@ -53,9 +54,12 @@ graphify-out/
 
 # Local tooling config (machine-specific absolute paths)
 opencode.json
+.opencode/
 
 # Personal scratch scripts kept locally
 debug_dat.py
+# Local uv byproduct (project tooling is pip-based; delete to regenerate)
+uv.lock
 
 # Editor / OS
 .vscode/
