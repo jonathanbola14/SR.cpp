@@ -233,7 +233,7 @@ SR.cpp/
 │   └── upscaler-ctypes/        # Dev-only ctypes binding (gitignored, loaded as upscaler.ctypes)
 ├── examples/                   # C++ examples (+ python/ manual demo)
 ├── tests/                      # cpp/ (test_api) and python/ (pytest suites)
-├── ggml/                       # Vendored ggml (see AGENTS.md)
+├── ggml/                       # ggml submodule (see guides/ggml-fork.md)
 ├── scripts/                    # convert_model.py, benchmark_vs_pytorch.py
 └── docs/                       # Documentation
 ```
@@ -244,7 +244,7 @@ SR.cpp/
 
 There is no per-backend directory under `src/device/` (it holds only
 `backend_manager.cpp` and `device_manager.cpp`). Compute backends come from the
-vendored `ggml/` tree; upscaler only selects and configures them.
+`ggml/` submodule; upscaler only selects and configures them.
 
 ### 1. Enable the Backend in ggml
 Root `CMakeLists.txt` maps each `UPSCALER_*` option onto the matching `GGML_*`

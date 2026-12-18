@@ -51,6 +51,7 @@ page is the map of the full documentation.
 
 - [Contributing Guide](../CONTRIBUTING.md) — development setup, code style, PR process
 - [Development Setup](guides/development.md) — local development environment
+- [GGML Fork & Submodule](guides/ggml-fork.md) — SR customizations and how to update ggml
 - [Running Tests](guides/testing.md) — C++ and Python test suites
 - [Agent Guide](../AGENTS.md) — architecture invariants and the automated-agent workflow
 - [Benchmark vs PyTorch](../scripts/benchmark_vs_pytorch.py) — benchmark harness (requires the

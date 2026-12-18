@@ -132,7 +132,7 @@ Handles large image processing:
 ## Backend Architecture (`src/device/`)
 
 There is no `Backend` interface hierarchy in upscaler-lib: compute backends
-are ggml backends (vendored in `ggml/`), and `src/device/backend_manager.cpp`
+are ggml backends (provided by the `ggml/` submodule), and `src/device/backend_manager.cpp`
 only selects and configures one (`upscaler_load_backends()` →
 `ggml_backend_load_all()`; `upscaler_init_backend(type, device_id)` maps the
 public `upscaler_backend_type` to a ggml backend name and initializes it).
@@ -310,7 +310,7 @@ Large Output Image
 ### CMake Structure
 ```
 CMakeLists.txt (root)
-├── add_subdirectory(ggml)              # vendored ggml; backend options set before
+├── add_subdirectory(ggml)              # ggml submodule; backend options set before
 ├── add_subdirectory(examples)          # BUILD_EXAMPLES (default ON)
 ├── add_subdirectory(tests/cpp)         # BUILD_TESTS
 ├── add_subdirectory(bindings/python)   # BUILD_PYTHON (pybind11 found)
@@ -337,7 +337,7 @@ root CMakeLists.txt.
 
 ## Extensibility Points
 
-1. **New Backend**: Add it in ggml (vendored), then map it in
+1. **New Backend**: Add it in the ggml fork, then map it in
    `src/device/backend_manager.cpp` — see [backends.md](backends.md)
 2. **New Architecture**: Add graph builder under
    `src/processing/graph/archs/` and register in both dispatch switches in

@@ -11,8 +11,8 @@ How compute backends work in upscaler-lib.
 ## Backend Architecture
 
 upscaler-lib does **not** implement compute backends itself. Every backend is
-a [ggml](https://github.com/ggml-org/ggml) backend (vendored in `ggml/` — see
-`AGENTS.md`, "Vendored ggml"); upscaler only selects and configures one.
+a [ggml](https://github.com/ggml-org/ggml) backend (provided by the `ggml/`
+submodule — see `docs/guides/ggml-fork.md`); upscaler only selects and configures one.
 
 The selection layer is `src/device/backend_manager.cpp`:
 
@@ -60,7 +60,7 @@ through to the next one.
 
 ## Where the implementations live
 
-| `upscaler_backend_type` | ggml backend | Implementation (vendored) |
+| `upscaler_backend_type` | ggml backend | Implementation (ggml submodule) |
 |-------------------------|--------------|---------------------------|
 | `UPSCALER_BACKEND_CPU` | `CPU` | `ggml/src/ggml-cpu/` |
 | `UPSCALER_BACKEND_CUDA` | `CUDA` | `ggml/src/ggml-cuda/` |
@@ -79,8 +79,8 @@ synchronize because the CPU backend has no events (see `AGENTS.md`,
 
 ## Adding a backend
 
-Backends are added in ggml, not here: implement the backend in the vendored
-`ggml/` tree (or update the vendoring — procedure in `AGENTS.md`), then add
+Backends are added in ggml, not here: implement the backend in the `ggml`
+fork and bump the submodule (procedure in `docs/guides/ggml-fork.md`), then add
 its `UPSCALER_*` CMake option before `add_subdirectory(ggml)`, a case in the
 name switch and in `upscaler_backend_type_to_ggml()`
 (`src/device/backend_manager.cpp`), and its entry in the `AUTO` preference

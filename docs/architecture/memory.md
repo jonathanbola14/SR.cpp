@@ -244,7 +244,7 @@ scratch path runs unchanged. `UPSCALER_BANDED_IO=0` disables the banded path.
 ```
 
 The concrete allocations (`VkDeviceMemory` flags, `cudaMalloc` vs pinned
-host memory, `MTLResourceStorageMode*`) are internal to the vendored ggml
+host memory, `MTLResourceStorageMode*`) are internal to the ggml submodule
 backends under `ggml/src/ggml-vulkan`, `ggml/src/ggml-cuda` and
 `ggml/src/ggml-metal`; they are not part of the upscaler's architecture.
 

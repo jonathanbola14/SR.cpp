@@ -34,7 +34,7 @@ pip install -e ".[dev]"
 
 Notes:
 
-- The default Vulkan build needs CMake 3.19+ (the vendored `ggml-vulkan` subdirectory
+- The default Vulkan build needs CMake 3.19+ (the `ggml-vulkan` backend in the ggml submodule
   requires it); CMake 3.14 works only with `-DUPSCALER_VULKAN=OFF`.
 - `BUILD_PYTHON` fails soft: without `pybind11` CMake warns, turns it off and the
   build still succeeds, silently leaving no `_upscaler` module. Check the
@@ -156,7 +156,7 @@ src/                   # C++ implementation (core/, processing/, device/)
 bindings/python/       # Python package `upscaler` + dev-only `upscaler-ctypes/`
 examples/              # C/C++ examples (+ python/ manual demo)
 tests/                 # cpp/ and python/ test suites
-ggml/                  # Vendored ggml
+ggml/                  # ggml submodule
 scripts/               # Model conversion, merging, benchmarks, debug tools
 docs/                  # Documentation
 ```

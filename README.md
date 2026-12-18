@@ -111,7 +111,7 @@ SR.cpp/
 │   └── upscaler-ctypes/   # Dev-only ctypes binding (gitignored, loaded as upscaler.ctypes)
 ├── examples/              # C/C++ examples (+ python/ manual demo)
 ├── tests/                 # cpp/ (test_api) and python/ (pytest suites)
-├── ggml/                  # Vendored ggml compute engine
+├── ggml/                  # ggml compute engine (git submodule)
 ├── scripts/               # Model conversion, merging, benchmarking, debugging
 ├── docs/                  # Documentation
 ├── assets/                # Screenshots and sample images

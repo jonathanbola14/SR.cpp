@@ -547,7 +547,7 @@ real debugging facilities are environment variables:
 | `UPSCALER_TILING_DEBUG=1` | Tile grid / graph cache decisions |
 | `UPSCALER_SKIP_FINITE_CHECK=1` | Skips the non-finite tile scan |
 
-To inspect a graph, the vendored ggml already provides
+To inspect a graph, the ggml submodule already provides
 `ggml_graph_print(const struct ggml_cgraph *)` and `ggml_op_name()`; call them
 on the pointer returned by a builder. The snippet below is **illustrative**
 (it does not exist in the repository and is not compiled):

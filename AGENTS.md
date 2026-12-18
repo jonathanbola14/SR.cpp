@@ -76,11 +76,11 @@ bindings/python/
 
 ## Key architecture (non-obvious invariants)
 
-- **ggml is vendored as tracked files**, not a submodule. Root `CMakeLists.txt` defines
-  `GGML_MAX_NAME=256` and the `UPSCALER_*` backend options *before* `add_subdirectory(ggml)`
-  — tensor names ≥64 chars (DAT, RealPLKSR) and backend selection depend on that ordering;
-  don't move it. To update ggml: replace `ggml/` wholesale with a pruned upstream tree
-  (no code mods); never re-add a nested `.git`/gitlink.
+- **ggml is a git submodule** at `ggml/`, pinned to the `sr.cpp` branch of
+  `jonathanbola14/ggml-sr` (update procedure: `docs/guides/ggml-fork.md`). Root
+  `CMakeLists.txt` defines `GGML_MAX_NAME=256` and the `UPSCALER_*` backend options
+  *before* `add_subdirectory(ggml)` — tensor names ≥64 chars (DAT, RealPLKSR) and backend
+  selection depend on that ordering; don't move it.
 - Targets: `upscaler_static`, `upscaler_shared`; alias `upscaler::upscaler` → **static**.
   ctypes needs `upscaler_shared` (`build/libupscaler.so`).
 - **Graphify**: `graphify-out/graph.json` (gitignored) answers structural questions first
