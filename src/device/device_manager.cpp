@@ -20,7 +20,6 @@ int upscaler_enumerate_devices(upscaler_backend_type backend_type, upscaler_devi
         return 0;
     }
 
-    enum ggml_backend_dev_type ggml_type = upscaler_backend_type_to_ggml(backend_type);
     size_t count = 0;
 
     if (backend_type == UPSCALER_BACKEND_AUTO)
@@ -34,6 +33,8 @@ int upscaler_enumerate_devices(upscaler_backend_type backend_type, upscaler_devi
             ggml_backend_dev_get_props(dev, &props);
 
             upscaler_device_info *info = &devices[count];
+            // Registry index; upscaler_init_backend(AUTO, ...) ignores the id
+            // and picks the best backend, so this stays a global index.
             info->device_id = (int)i;
             strncpy(info->name, props.name ? props.name : "unknown", sizeof(info->name) - 1);
             info->name[sizeof(info->name) - 1] = '\0';
@@ -42,7 +43,8 @@ int upscaler_enumerate_devices(upscaler_backend_type backend_type, upscaler_devi
             info->description[sizeof(info->description) - 1] = '\0';
             info->memory_free = props.memory_free;
             info->memory_total = props.memory_total;
-            info->backend_type = backend_type;
+            // Report the device's real backend instead of AUTO for all.
+            info->backend_type = upscaler_backend_type_from_name(info->name);
             count++;
         }
     }

@@ -4,6 +4,8 @@
 #include <ggml.h>
 #include <gguf.h>
 
+#include <vector>
+
 #include "upscaler.h"
 
 constexpr size_t UPSCALER_DAT_GRAPH_SIZE = 16384;
@@ -48,6 +50,12 @@ struct upscaler_context
     upscaler_scale_mode cached_mode;
     bool graph_cached;
     ggml_backend_buffer_t graph_weight_buffer; // persistent weights for the cached graph
+    // Shared-arena entry indices bound to the cached sync/async graph (one per
+    // bound WeightInfo), or NULL when nothing is bound. Lazily heap-allocated
+    // because the context itself is calloc'ed/freed as raw memory (no C++
+    // destructors run on it); released via upscaler_release_cached_graph_weights()
+    // whenever graph_weight_buffer is rebuilt or the context is freed.
+    std::vector<int> *graph_weight_entries;
     // Shared weight arena registry (owned by weight_loading.cpp): one
     // deduplicated, uploaded-once copy of every weight payload, bound into
     // every graph built on this context. Freed in upscaler_free().
@@ -112,6 +120,12 @@ void upscaler_extract_model_metadata(struct gguf_context *gguf_ctx, struct upsca
 int upscaler_get_scale_factor_from_model(struct gguf_context *gguf_ctx,
                                          upscaler_model_type model_type);
 
+// Read an integer GGUF metadata value with type and range validation.
+// Accepts UINT32/INT32/UINT64/INT64; returns false when the key is not an
+// integer type or the value falls outside [min_value, max_value].
+bool upscaler_gguf_get_int_checked(struct gguf_context *gguf_ctx, int64_t key_id,
+                                   int64_t min_value, int64_t max_value, int64_t *out);
+
 // Backend management
 enum ggml_backend_dev_type upscaler_backend_type_to_ggml(upscaler_backend_type type);
 const char *upscaler_get_backend_name_from_ggml(ggml_backend_t backend);
@@ -119,6 +133,14 @@ bool upscaler_load_backends(char *error_msg, size_t error_msg_size);
 
 ggml_backend_t upscaler_init_backend(upscaler_backend_type backend_type, int device_id,
                                      char *error_msg, size_t error_msg_size);
+
+// Map a ggml backend/device name ("Vulkan0", "CPU", ...) to the upscaler
+// backend type (UPSCALER_BACKEND_AUTO when unknown), and parse the trailing
+// device index ("Vulkan1" -> 1, "CPU" -> 0, -1 when malformed).
+upscaler_backend_type upscaler_backend_type_from_name(const char *name);
+int upscaler_device_index_from_name(const char *name);
+// Refresh ctx->backend_type/device_id from the backend actually created.
+void upscaler_resolve_backend_info(struct upscaler_context *ctx);
 
 // CPU thread-count plumbing (implemented in backend_manager.cpp): the
 // effective count is programmatic setting > UPSCALER_NUM_THREADS env >
@@ -144,9 +166,12 @@ struct ggml_cgraph *upscaler_build_model_graph_runtime(struct upscaler_context *
                                                        int out_W, upscaler_scale_mode mode,
                                                        int batch_size);
 
-// Allocate persistent backend buffer for weights/constants before gallocr_alloc_graph
-bool upscaler_alloc_weight_buffer(struct upscaler_context *uctx,
-                                  ggml_backend_buffer_t *out_buffer);
+// Allocate persistent backend buffer for weights/constants before gallocr_alloc_graph.
+// In shared-arena mode *out_buffer stays NULL and out_entries (when non-NULL)
+// receives one index per bound WeightInfo; those references must later be
+// released with upscaler_release_shared_weights() when the graph dies.
+bool upscaler_alloc_weight_buffer(struct upscaler_context *uctx, ggml_backend_buffer_t *out_buffer,
+                                  std::vector<int> *out_entries = nullptr);
 
 // Load model weights into the allocated graph
 bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgraph *graph);
@@ -158,8 +183,18 @@ bool upscaler_load_model_weights(struct upscaler_context *uctx, struct ggml_cgra
 void upscaler_clear_pending_weight_infos(void);
 
 // Free the shared weight arena (segments + registry) held on the context.
-// Synchronizes the backend first; called from upscaler_free().
+// Synchronizes the backend first; called from upscaler_free(). Afterwards any
+// release is a safe no-op (the registry pointer is cleared).
 void upscaler_free_shared_weights(struct upscaler_context *uctx);
+
+// Drop the arena references recorded in `entries` (one per bound WeightInfo)
+// and clear the list. Must only run once the backend is idle for the graph
+// that held them. A NULL entry list or a torn-down registry is a no-op.
+void upscaler_release_shared_weights(struct upscaler_context *uctx, std::vector<int> *entries);
+
+// Release and delete ctx->graph_weight_entries (the cached sync/async graph's
+// arena references). Safe when nothing is bound.
+void upscaler_release_cached_graph_weights(struct upscaler_context *ctx);
 
 // Tile graph functions (for async pipeline with batch support) live in
 // src/processing/pipeline/{tile_graph,async_pipeline}.cpp and are declared in

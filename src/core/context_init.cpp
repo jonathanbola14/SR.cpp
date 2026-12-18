@@ -1,3 +1,5 @@
+#include <cstdint>
+
 #include "../upscaler_internal.h"
 
 struct upscaler_context *upscaler_init_from_file(const char *model_path,
@@ -40,8 +42,12 @@ struct upscaler_context *upscaler_init_from_file(const char *model_path,
     ctx->scale_factor = upscaler_get_scale_factor_from_model(ctx->gguf_ctx, ctx->model_type);
     if (ctx->scale_factor <= 0)
     {
-        upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
-                           "Model missing 'upscaler.scale_factor' in GGUF metadata");
+        // Keep the specific error set for an invalid value/type, if any.
+        if (g_last_error == UPSCALER_SUCCESS)
+        {
+            upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
+                               "Model missing 'upscaler.scale_factor' in GGUF metadata");
+        }
         ggml_free(ctx->model_ctx);
         gguf_free(ctx->gguf_ctx);
         free(ctx);
@@ -52,7 +58,17 @@ struct upscaler_context *upscaler_init_from_file(const char *model_path,
     int64_t in_ch_key = gguf_find_key(ctx->gguf_ctx, "upscaler.input_channels");
     if (in_ch_key != -1)
     {
-        ctx->input_channels = (int)gguf_get_val_u32(ctx->gguf_ctx, in_ch_key);
+        int64_t value = 0;
+        if (!upscaler_gguf_get_int_checked(ctx->gguf_ctx, in_ch_key, 1, INT32_MAX, &value))
+        {
+            upscaler_set_error(UPSCALER_ERROR_MODEL_LOAD_FAILED,
+                               "Invalid 'upscaler.input_channels' in GGUF metadata");
+            ggml_free(ctx->model_ctx);
+            gguf_free(ctx->gguf_ctx);
+            free(ctx);
+            return NULL;
+        }
+        ctx->input_channels = (int)value;
     }
     else
     {
@@ -62,7 +78,17 @@ struct upscaler_context *upscaler_init_from_file(const char *model_path,
     int64_t out_ch_key = gguf_find_key(ctx->gguf_ctx, "upscaler.output_channels");
     if (out_ch_key != -1)
     {
-        ctx->output_channels = (int)gguf_get_val_u32(ctx->gguf_ctx, out_ch_key);
+        int64_t value = 0;
+        if (!upscaler_gguf_get_int_checked(ctx->gguf_ctx, out_ch_key, 1, INT32_MAX, &value))
+        {
+            upscaler_set_error(UPSCALER_ERROR_MODEL_LOAD_FAILED,
+                               "Invalid 'upscaler.output_channels' in GGUF metadata");
+            ggml_free(ctx->model_ctx);
+            gguf_free(ctx->gguf_ctx);
+            free(ctx);
+            return NULL;
+        }
+        ctx->output_channels = (int)value;
     }
     else
     {
@@ -77,13 +103,21 @@ struct upscaler_context *upscaler_init_from_file(const char *model_path,
         upscaler_init_backend(backend, device_id, g_last_error_msg, sizeof(g_last_error_msg));
     if (!ctx->backend)
     {
-        upscaler_set_error(UPSCALER_ERROR_BACKEND_INIT_FAILED,
-                           "Failed to initialize backend (type=%d, device=%d)", backend, device_id);
+        // Keep a specific error (e.g. INVALID_ARGUMENT for a bad device id).
+        if (g_last_error == UPSCALER_SUCCESS)
+        {
+            upscaler_set_error(UPSCALER_ERROR_BACKEND_INIT_FAILED,
+                               "Failed to initialize backend (type=%d, device=%d)", backend,
+                               device_id);
+        }
         ggml_free(ctx->model_ctx);
         gguf_free(ctx->gguf_ctx);
         free(ctx);
         return NULL;
     }
+
+    // Report the backend/device actually in use (AUTO/-1 resolve to real ones).
+    upscaler_resolve_backend_info(ctx);
 
     // Weights reach the device lazily through the shared weight arena on
     // first graph build (weight_loading.cpp); no upload step at load time.
@@ -137,8 +171,12 @@ struct upscaler_context *upscaler_init_from_buffer(const void *data, size_t size
     ctx->scale_factor = upscaler_get_scale_factor_from_model(ctx->gguf_ctx, ctx->model_type);
     if (ctx->scale_factor <= 0)
     {
-        upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
-                           "Model missing 'upscaler.scale_factor' in GGUF metadata");
+        // Keep the specific error set for an invalid value/type, if any.
+        if (g_last_error == UPSCALER_SUCCESS)
+        {
+            upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
+                               "Model missing 'upscaler.scale_factor' in GGUF metadata");
+        }
         ggml_free(ctx->model_ctx);
         gguf_free(ctx->gguf_ctx);
         free(ctx);
@@ -146,11 +184,44 @@ struct upscaler_context *upscaler_init_from_buffer(const void *data, size_t size
     }
 
     int64_t in_ch_key = gguf_find_key(ctx->gguf_ctx, "upscaler.input_channels");
-    ctx->input_channels = (in_ch_key != -1) ? (int)gguf_get_val_u32(ctx->gguf_ctx, in_ch_key) : 3;
+    if (in_ch_key != -1)
+    {
+        int64_t value = 0;
+        if (!upscaler_gguf_get_int_checked(ctx->gguf_ctx, in_ch_key, 1, INT32_MAX, &value))
+        {
+            upscaler_set_error(UPSCALER_ERROR_MODEL_LOAD_FAILED,
+                               "Invalid 'upscaler.input_channels' in GGUF metadata");
+            ggml_free(ctx->model_ctx);
+            gguf_free(ctx->gguf_ctx);
+            free(ctx);
+            return NULL;
+        }
+        ctx->input_channels = (int)value;
+    }
+    else
+    {
+        ctx->input_channels = 3;
+    }
 
     int64_t out_ch_key = gguf_find_key(ctx->gguf_ctx, "upscaler.output_channels");
-    ctx->output_channels =
-        (out_ch_key != -1) ? (int)gguf_get_val_u32(ctx->gguf_ctx, out_ch_key) : ctx->input_channels;
+    if (out_ch_key != -1)
+    {
+        int64_t value = 0;
+        if (!upscaler_gguf_get_int_checked(ctx->gguf_ctx, out_ch_key, 1, INT32_MAX, &value))
+        {
+            upscaler_set_error(UPSCALER_ERROR_MODEL_LOAD_FAILED,
+                               "Invalid 'upscaler.output_channels' in GGUF metadata");
+            ggml_free(ctx->model_ctx);
+            gguf_free(ctx->gguf_ctx);
+            free(ctx);
+            return NULL;
+        }
+        ctx->output_channels = (int)value;
+    }
+    else
+    {
+        ctx->output_channels = ctx->input_channels;
+    }
 
     // Extract model metadata
     upscaler_extract_model_metadata(ctx->gguf_ctx, ctx);
@@ -159,13 +230,21 @@ struct upscaler_context *upscaler_init_from_buffer(const void *data, size_t size
         upscaler_init_backend(backend, device_id, g_last_error_msg, sizeof(g_last_error_msg));
     if (!ctx->backend)
     {
-        upscaler_set_error(UPSCALER_ERROR_BACKEND_INIT_FAILED,
-                           "Failed to initialize backend (type=%d, device=%d)", backend, device_id);
+        // Keep a specific error (e.g. INVALID_ARGUMENT for a bad device id).
+        if (g_last_error == UPSCALER_SUCCESS)
+        {
+            upscaler_set_error(UPSCALER_ERROR_BACKEND_INIT_FAILED,
+                               "Failed to initialize backend (type=%d, device=%d)", backend,
+                               device_id);
+        }
         ggml_free(ctx->model_ctx);
         gguf_free(ctx->gguf_ctx);
         free(ctx);
         return NULL;
     }
+
+    // Report the backend/device actually in use (AUTO/-1 resolve to real ones).
+    upscaler_resolve_backend_info(ctx);
 
     // Weights reach the device lazily through the shared weight arena on
     // first graph build (weight_loading.cpp); no upload step at load time.

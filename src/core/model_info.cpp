@@ -1,6 +1,50 @@
+#include <cstdint>
 #include <cstring>
 
 #include "../upscaler_internal.h"
+
+bool upscaler_gguf_get_int_checked(struct gguf_context *gguf_ctx, int64_t key_id,
+                                   int64_t min_value, int64_t max_value, int64_t *out)
+{
+    if (!gguf_ctx || !out || key_id < 0 || key_id >= gguf_get_n_kv(gguf_ctx))
+    {
+        return false;
+    }
+
+    int64_t value = 0;
+    switch (gguf_get_kv_type(gguf_ctx, key_id))
+    {
+        case GGUF_TYPE_UINT32:
+            value = static_cast<int64_t>(gguf_get_val_u32(gguf_ctx, key_id));
+            break;
+        case GGUF_TYPE_INT32:
+            value = static_cast<int64_t>(gguf_get_val_i32(gguf_ctx, key_id));
+            break;
+        case GGUF_TYPE_UINT64:
+        {
+            const uint64_t raw = gguf_get_val_u64(gguf_ctx, key_id);
+            if (raw > static_cast<uint64_t>(INT64_MAX))
+            {
+                return false;
+            }
+            value = static_cast<int64_t>(raw);
+            break;
+        }
+        case GGUF_TYPE_INT64:
+            value = gguf_get_val_i64(gguf_ctx, key_id);
+            break;
+        default:
+            return false;
+    }
+
+    if (value < min_value || value > max_value)
+    {
+        return false;
+    }
+
+    *out = value;
+    return true;
+}
 
 upscaler_model_type upscaler_detect_model_type(struct gguf_context *gguf_ctx)
 {
@@ -111,9 +155,11 @@ void upscaler_extract_model_metadata(struct gguf_context *gguf_ctx, struct upsca
             n_elements *= ne[d];
         }
         enum ggml_type type = gguf_get_tensor_type(gguf_ctx, i);
-        size_t type_size = ggml_type_size(type);
+        // ggml_type_size() is the size of a whole block, so divide the
+        // element count by the block size first (1 for non-quantized types).
+        const int64_t blck_size = ggml_blck_size(type);
         total_params += n_elements;
-        total_size += n_elements * type_size;
+        total_size += (size_t)(n_elements / blck_size) * ggml_type_size(type);
     }
     ctx->parameter_count = total_params;
     ctx->model_size_bytes = total_size;
@@ -126,7 +172,14 @@ int upscaler_get_scale_factor_from_model(struct gguf_context *gguf_ctx,
     int64_t scale_key = gguf_find_key(gguf_ctx, "upscaler.scale_factor");
     if (scale_key != -1)
     {
-        return (int)gguf_get_val_u32(gguf_ctx, scale_key);
+        int64_t value = 0;
+        if (!upscaler_gguf_get_int_checked(gguf_ctx, scale_key, 1, INT32_MAX, &value))
+        {
+            upscaler_set_error(UPSCALER_ERROR_MODEL_LOAD_FAILED,
+                               "Invalid 'upscaler.scale_factor' in GGUF metadata");
+            return 0;
+        }
+        return (int)value;
     }
 
     // No scale factor in GGUF metadata - return 0 to indicate unknown

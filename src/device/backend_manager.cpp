@@ -1,6 +1,8 @@
 #include <ggml-cpu.h>
 
 #include <atomic>
+#include <cctype>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -89,6 +91,63 @@ const char *upscaler_get_backend_name_from_ggml(ggml_backend_t backend)
     return ggml_backend_name(backend);
 }
 
+upscaler_backend_type upscaler_backend_type_from_name(const char *name)
+{
+    if (!name)
+    {
+        return UPSCALER_BACKEND_AUTO;
+    }
+    if (strncmp(name, "CUDA", 4) == 0)
+    {
+        return UPSCALER_BACKEND_CUDA;
+    }
+    if (strncmp(name, "Vulkan", 6) == 0)
+    {
+        return UPSCALER_BACKEND_VULKAN;
+    }
+    if (strncmp(name, "Metal", 5) == 0)
+    {
+        return UPSCALER_BACKEND_METAL;
+    }
+    if (strncmp(name, "OpenCL", 6) == 0)
+    {
+        return UPSCALER_BACKEND_OPENCL;
+    }
+    if (strncmp(name, "SYCL", 4) == 0)
+    {
+        return UPSCALER_BACKEND_SYCL;
+    }
+    if (strncmp(name, "CPU", 3) == 0)
+    {
+        return UPSCALER_BACKEND_CPU;
+    }
+    return UPSCALER_BACKEND_AUTO;
+}
+
+int upscaler_device_index_from_name(const char *name)
+{
+    if (!name)
+    {
+        return -1;
+    }
+    const char *digits = name;
+    while (*digits && !std::isdigit((unsigned char)*digits))
+    {
+        digits++;
+    }
+    if (*digits == '\0')
+    {
+        return 0; // no index suffix: single device, id 0
+    }
+    char *end = NULL;
+    long value = std::strtol(digits, &end, 10);
+    if (end == digits || *end != '\0' || value < 0 || value > INT_MAX)
+    {
+        return -1;
+    }
+    return (int)value;
+}
+
 bool upscaler_load_backends(char *error_msg, size_t error_msg_size)
 {
     std::lock_guard<std::mutex> lock(backend_load_mutex);
@@ -97,7 +156,6 @@ bool upscaler_load_backends(char *error_msg, size_t error_msg_size)
     static bool vulkan_fp16_checked = false;
     if (!vulkan_fp16_checked)
     {
-        vulkan_fp16_checked = true;
         const char *allow_fp16 = std::getenv("UPSCALER_VULKAN_FP16");
         const bool fp16_opt_in = allow_fp16 && std::strcmp(allow_fp16, "1") == 0;
         const bool disable_fp16_by_default = !fp16_opt_in && !std::getenv("GGML_VK_DISABLE_F16");
@@ -110,6 +168,9 @@ bool upscaler_load_backends(char *error_msg, size_t error_msg_size)
             }
             return false;
         }
+        // Only mark done after the configuration succeeded, so a failed
+        // set_env is retried on the next call instead of being skipped.
+        vulkan_fp16_checked = true;
     }
 
     ggml_backend_load_all();
@@ -131,7 +192,9 @@ int upscaler_effective_num_threads(void)
         {
             char *end = NULL;
             long v = std::strtol(env, &end, 10);
-            if (end != env && v > 0)
+            // Reject trailing garbage and out-of-range values (strtol
+            // saturates to LONG_MAX on overflow, which the bound catches).
+            if (end != env && *end == '\0' && v > 0 && v <= GGML_MAX_N_THREADS)
             {
                 n = (int)v;
             }
@@ -276,12 +339,14 @@ ggml_backend_t upscaler_init_backend(upscaler_backend_type backend_type, int dev
             break;
     }
 
-    // If device_id >= 0, try to get specific device
-    bool tried_device = false;
+    // If device_id >= 0, use that specific device of this backend. An
+    // out-of-range id is an error: silently falling back to device 0 would
+    // hide a caller mistake.
     if (device_id >= 0)
     {
         ggml_backend_dev_t device = NULL;
-        size_t dev_count = ggml_backend_dev_count();
+        const size_t dev_count = ggml_backend_dev_count();
+        int remaining = device_id;
         for (size_t i = 0; i < dev_count; i++)
         {
             ggml_backend_dev_t dev = ggml_backend_dev_get(i);
@@ -289,22 +354,28 @@ ggml_backend_t upscaler_init_backend(upscaler_backend_type backend_type, int dev
             // Match backend name prefix (e.g., "Vulkan" matches "Vulkan0")
             if (dev_name && strncmp(dev_name, backend_name, strlen(backend_name)) == 0)
             {
-                if (device_id == 0)
+                if (remaining == 0)
                 {
                     device = dev;
                     break;
                 }
-                device_id--;
+                remaining--;
             }
         }
-        if (device)
+        if (!device)
         {
-            backend = ggml_backend_dev_init(device, NULL);
-            tried_device = true;
+            if (error_msg && error_msg_size > 0)
+            {
+                std::snprintf(error_msg, error_msg_size, "Device %d not found for backend '%s'",
+                              device_id, backend_name);
+            }
+            upscaler_set_error(UPSCALER_ERROR_INVALID_ARGUMENT,
+                               "Device %d not found for backend '%s'", device_id, backend_name);
+            return nullptr;
         }
+        backend = ggml_backend_dev_init(device, NULL);
     }
-
-    if (!tried_device)
+    else
     {
         // Fallback to generic backend init by name
         backend = upscaler_init_backend_by_prefix(backend_name);

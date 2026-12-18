@@ -104,6 +104,34 @@ int upscaler_get_device_id(struct upscaler_context *ctx)
     return ctx->device_id;
 }
 
+void upscaler_resolve_backend_info(struct upscaler_context *ctx)
+{
+    if (!ctx || !ctx->backend)
+    {
+        return;
+    }
+
+    // Resolve the backend type from the backend that was actually created
+    // (e.g. AUTO becomes VULKAN when a Vulkan device was picked).
+    const upscaler_backend_type type =
+        upscaler_backend_type_from_name(ggml_backend_name(ctx->backend));
+    if (type != UPSCALER_BACKEND_AUTO)
+    {
+        ctx->backend_type = type;
+    }
+
+    // Resolve the device index from the device name ("Vulkan0" -> 0).
+    ggml_backend_dev_t device = ggml_backend_get_device(ctx->backend);
+    if (device)
+    {
+        const int index = upscaler_device_index_from_name(ggml_backend_dev_name(device));
+        if (index >= 0)
+        {
+            ctx->device_id = index;
+        }
+    }
+}
+
 void upscaler_get_model_info(struct upscaler_context *ctx, upscaler_model_info *info)
 {
     if (!ctx || !info)
@@ -117,9 +145,13 @@ void upscaler_get_model_info(struct upscaler_context *ctx, upscaler_model_info *
     info->input_channels = ctx->input_channels;
     info->output_channels = ctx->output_channels;
     strncpy(info->architecture, ctx->architecture, sizeof(info->architecture) - 1);
+    info->architecture[sizeof(info->architecture) - 1] = '\0';
     strncpy(info->author, ctx->author, sizeof(info->author) - 1);
+    info->author[sizeof(info->author) - 1] = '\0';
     strncpy(info->description, ctx->description, sizeof(info->description) - 1);
+    info->description[sizeof(info->description) - 1] = '\0';
     strncpy(info->version, ctx->version, sizeof(info->version) - 1);
+    info->version[sizeof(info->version) - 1] = '\0';
     info->parameter_count = ctx->parameter_count;
     info->model_size_bytes = ctx->model_size_bytes;
 }
@@ -144,6 +176,11 @@ void upscaler_free(struct upscaler_context *ctx)
         ggml_gallocr_free(ctx->allocr);
     upscaler_free_tile_graph_cache(ctx);
     upscaler_free_tile_mem_cache(ctx);
+    // Release the cached sync/async graph's arena references before the arena
+    // registry is torn down. upscaler_free_shared_weights() synchronizes the
+    // backend and frees every remaining segment, so this ordering is safe
+    // even if a graph still held references.
+    upscaler_release_cached_graph_weights(ctx);
     upscaler_free_shared_weights(ctx);
     if (ctx->graph_weight_buffer)
         ggml_backend_buffer_free(ctx->graph_weight_buffer);
