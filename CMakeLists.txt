@@ -157,12 +157,12 @@ set_target_properties(upscaler_shared PROPERTIES OUTPUT_NAME upscaler SOVERSION 
 target_include_directories(upscaler_static PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
-    ${CMAKE_SOURCE_DIR}/ggml/include
+    ${PROJECT_SOURCE_DIR}/ggml/include
 )
 target_include_directories(upscaler_shared PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
-    ${CMAKE_SOURCE_DIR}/ggml/include
+    ${PROJECT_SOURCE_DIR}/ggml/include
 )
 # src/ holds private headers (upscaler_internal.h); never PUBLIC so they
 # do not leak to consumers or the installed package.

@@ -16,8 +16,8 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/upscaler/
 # Create a test target
 if(BUILD_TESTS)
     add_custom_target(test_python_bindings
-        COMMAND ${Python3_EXECUTABLE} -m pytest ${CMAKE_SOURCE_DIR}/tests/python/test_upscaler.py -v
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        COMMAND ${Python3_EXECUTABLE} -m pytest ${PROJECT_SOURCE_DIR}/tests/python/test_upscaler.py -v
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         COMMENT "Running Python binding tests"
     )
 endif()
