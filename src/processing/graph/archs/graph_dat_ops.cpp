@@ -191,6 +191,21 @@ namespace
             return false;
         }
 
+        // The fold below assumes the ggml [KW, KH, IC, OC] layout (one
+        // contiguous block per output channel). A legacy-transposed weight is
+        // stored in the reversed order, so scaling blocks per channel would be
+        // silently wrong: refuse to fold and let the caller use conv + norm.
+        for (auto it = get_weight_infos().rbegin(); it != get_weight_infos().rend(); ++it)
+        {
+            if (it->dst_tensor == weight && it->legacy_transposed)
+            {
+                fprintf(stderr,
+                        "DAT BN fold: weight '%s' is legacy-transposed; skipping fold\n",
+                        weight->name);
+                return false;
+            }
+        }
+
         // In the ggml layout [KW, KH, IC, OC] each output channel is one
         // contiguous block; scale it wholesale. (Depthwise weights share the
         // same ne[3] channel axis.)

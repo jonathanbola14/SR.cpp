@@ -175,7 +175,7 @@ class Context:
     
     def load_model(
         self,
-        model_path: Union[str, Path, bytes],
+        model_path: Union[str, bytes],
         backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
         device_id: int = -1
     ) -> None: ...
@@ -196,7 +196,16 @@ class Context:
     def get_device_id(self) -> int: ...
     
     def get_model_info(self) -> ModelInfo: ...
-    
+
+    def print_info(self) -> None: ...
+
+    def suggest_tiling(
+        self,
+        width: int,
+        height: int,
+        scale_mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC
+    ) -> TilingConfig: ...
+
     def upscale(
         self,
         input: Union[Array3D, Array4D, Float32Array],
@@ -212,14 +221,7 @@ class Context:
         output_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
         tiling: Optional[TilingConfig] = None,
         progress_callback: Optional[Callable[[float], bool]] = None,
-        out_shape: Tuple[int, int] = (),
-        *,
-        blend_model: Optional[Union[str, Path, bytes]] = None,
-        blend_context: Optional[Any] = None,
-        blend_weight: float = 0.2,
-        blend_backend: Optional[Union[BackendTypeLiteral, int]] = None,
-        blend_device_id: Optional[int] = None,
-        blend_mode: str = "linear"
+        out_shape: Tuple[int, int] = ()
     ) -> Union[Array3D, Array4D]: ...
 
     def upscale_blended(
@@ -273,6 +275,12 @@ class Context:
     def version_info() -> Tuple[int, int, int]: ...
 
 # Module-level functions (pybind11 provides these directly)
+def from_config(
+    log_level: int = 2,
+    num_threads: int = 0,
+    backend_type: Union[BackendTypeLiteral, int] = BackendType.AUTO,
+    device_id: int = -1
+) -> Context: ...
 def enumerate_devices(backend_type: Union[BackendTypeLiteral, int] = BackendType.AUTO) -> List[DeviceInfoDict]: ...
 def get_default_device(backend_type: Union[BackendTypeLiteral, int] = BackendType.AUTO) -> int: ...
 def set_num_threads(num_threads: int) -> None: ...
@@ -286,7 +294,7 @@ def scale_mode_name(value: int) -> str: ...
 def dtype_name(value: int) -> str: ...
 def error_code_name(value: int) -> str: ...
 def upscale_image(
-    model_path: Union[str, Path],
+    model_path: Union[str, bytes],
     input: Union[Array3D, Array4D],
     mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
     out_shape: Tuple[int, int] = (),
@@ -294,7 +302,7 @@ def upscale_image(
     device_id: int = -1
 ) -> Union[Array3D, Array4D]: ...
 def upscale_image_with_options(
-    model_path: Union[str, Path],
+    model_path: Union[str, bytes],
     input: Union[Array3D, Array4D],
     scale_mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
     input_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,

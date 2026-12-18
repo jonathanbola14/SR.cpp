@@ -103,7 +103,19 @@ namespace
             }
             cv_.notify_all();
 
-            job.run(job.ctx, 0, std::min(total_rows, rows_per_thread));
+            try
+            {
+                job.run(job.ctx, 0, std::min(total_rows, rows_per_thread));
+            }
+            catch (...)
+            {
+                // Workers still hold `job` (pointing at the caller's stack):
+                // wait for them before unwinding so they never touch it after
+                // the caller's range is destroyed.
+                std::unique_lock<std::mutex> lock(mutex_);
+                done_cv_.wait(lock, [this]() { return pending_ == 0; });
+                throw;
+            }
 
             // done_cv_.wait releases mutex_, so workers can decrement pending.
             std::unique_lock<std::mutex> lock(mutex_);
@@ -472,7 +484,9 @@ void upscaler_convert_input_to_float32(const void *input, float *output, int N, 
                 {
                     f32 = (sign << 31) | ((exp + 112) << 23) | (mant << 13);
                 }
-                output[i] = *(float *)&f32;
+                float f;
+                std::memcpy(&f, &f32, sizeof(f));
+                output[i] = f;
             }
             break;
         }
@@ -503,7 +517,8 @@ void upscaler_convert_output_from_float32(const float *input, void *output, int 
             for (size_t i = 0; i < total; i++)
             {
                 float f = input[i];
-                const uint32_t f32 = *(uint32_t *)&f;
+                uint32_t f32;
+                std::memcpy(&f32, &f, sizeof(f32));
                 const uint32_t sign = (f32 >> 31) & 0x1;
                 const uint32_t exp = (f32 >> 23) & 0xFF;
                 const uint32_t mant = f32 & 0x7FFFFF;

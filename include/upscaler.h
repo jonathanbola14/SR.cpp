@@ -735,6 +735,8 @@ namespace upscaler
         int out_H = 0; // 0 = derive from model scale (see upscaler_process_options)
         int out_W = 0;
 
+        // The returned struct borrows tiling storage (tiling_config_storage)
+        // and the progress user_data from this object: it must not outlive it.
         upscaler_process_options to_c_options() const
         {
             upscaler_process_options opts = UPSCALER_PROCESS_OPTIONS_DEFAULT;

@@ -3,7 +3,9 @@
  */
 #include "context.hpp"
 
+#include <cstdint>
 #include <exception>
+#include <limits>
 
 #include <pybind11/functional.h>
 #include <pybind11/pybind11.h>
@@ -51,6 +53,18 @@ void throw_if_cancelled(int result)
     }
 }
 
+// H * scale (or W * scale) as an int, rejecting values that do not fit the C
+// API's int output fields. The int product used to wrap for large frames.
+int checked_scaled_dim(int dim, int scale)
+{
+    const int64_t scaled = static_cast<int64_t>(dim) * static_cast<int64_t>(scale);
+    if (scaled > std::numeric_limits<int>::max())
+    {
+        throw py::value_error("derived output size overflows int; pass an explicit out_shape");
+    }
+    return static_cast<int>(scaled);
+}
+
 // Resolve the requested output size from an optional (height, width) tuple.
 // Returns true when an explicit, non-zero size was supplied and must be
 // propagated to the C options. (0, 0) keeps the C API's documented meaning of
@@ -61,8 +75,8 @@ bool resolve_out_shape(const py::tuple &out_shape, int H, int W, int scale, int 
 {
     if (out_shape.size() == 0)
     {
-        out_H = H * scale;
-        out_W = W * scale;
+        out_H = checked_scaled_dim(H, scale);
+        out_W = checked_scaled_dim(W, scale);
         return false;
     }
     if (out_shape.size() != 2)
@@ -73,8 +87,8 @@ bool resolve_out_shape(const py::tuple &out_shape, int H, int W, int scale, int 
     out_W = out_shape[1].cast<int>();
     if (out_H == 0 && out_W == 0)
     {
-        out_H = H * scale;
-        out_W = W * scale;
+        out_H = checked_scaled_dim(H, scale);
+        out_W = checked_scaled_dim(W, scale);
         return false;
     }
     if (out_H <= 0 || out_W <= 0)

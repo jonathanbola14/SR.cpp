@@ -70,14 +70,8 @@ struct ggml_cgraph *build_basicvsr_graph_runtime(struct upscaler_context *uctx, 
         x = ggml_add(ctx, x, res);
     }
 
-    // Upsampling
-    if (uctx->scale_factor > 1) {
-        struct ggml_tensor *uw = create_weight_tensor(uctx, ctx, "upsample.weight");
-        struct ggml_tensor *ub = create_bias_tensor(uctx, ctx, "upsample.bias");
-        if (uw && ub) {
-            x = apply_conv2d_direct_fused(uctx, ctx, x, uw, uw->ne[0] / 2, ub, CONV2D_ACT_NONE, 0.0f);
-        }
-    }
+    // Upsampling: none. The scale check above guarantees scale == 1, so the
+    // output is spatially identical to the input (no pixel shuffle here).
 
     ggml_set_name(x, "output");
     ggml_set_output(x);
