@@ -143,38 +143,59 @@ struct UpscalerConfig {
         
         if (d.contains("backend")) {
             auto b = d["backend"].cast<py::dict>();
-            config.backend.preferred_backends = b["preferred_backends"].cast<std::vector<int>>();
-            config.backend.device_id = b["device_id"].cast<int>();
-            config.backend.vulkan_device_index = b["vulkan_device_index"].cast<int>();
-            config.backend.cuda_device_index = b["cuda_device_index"].cast<int>();
-            config.backend.opencl_platform_index = b["opencl_platform_index"].cast<int>();
-            config.backend.opencl_device_index = b["opencl_device_index"].cast<int>();
-            config.backend.sycl_device_index = b["sycl_device_index"].cast<int>();
+            if (b.contains("preferred_backends"))
+                config.backend.preferred_backends = b["preferred_backends"].cast<std::vector<int>>();
+            if (b.contains("device_id"))
+                config.backend.device_id = b["device_id"].cast<int>();
+            if (b.contains("vulkan_device_index"))
+                config.backend.vulkan_device_index = b["vulkan_device_index"].cast<int>();
+            if (b.contains("cuda_device_index"))
+                config.backend.cuda_device_index = b["cuda_device_index"].cast<int>();
+            if (b.contains("opencl_platform_index"))
+                config.backend.opencl_platform_index = b["opencl_platform_index"].cast<int>();
+            if (b.contains("opencl_device_index"))
+                config.backend.opencl_device_index = b["opencl_device_index"].cast<int>();
+            if (b.contains("sycl_device_index"))
+                config.backend.sycl_device_index = b["sycl_device_index"].cast<int>();
         }
         
         if (d.contains("processing")) {
             auto p = d["processing"].cast<py::dict>();
-            config.processing.scale_mode = static_cast<ScaleMode>(p["scale_mode"].cast<int>());
-            config.processing.input_dtype = static_cast<DataType>(p["input_dtype"].cast<int>());
-            config.processing.output_dtype = static_cast<DataType>(p["output_dtype"].cast<int>());
-            config.processing.enable_progress = p["enable_progress"].cast<bool>();
-            if (!p["tiling"].is_none()) {
+            if (p.contains("scale_mode"))
+                config.processing.scale_mode = static_cast<ScaleMode>(p["scale_mode"].cast<int>());
+            if (p.contains("input_dtype"))
+                config.processing.input_dtype = static_cast<DataType>(p["input_dtype"].cast<int>());
+            if (p.contains("output_dtype"))
+                config.processing.output_dtype = static_cast<DataType>(p["output_dtype"].cast<int>());
+            if (p.contains("enable_progress"))
+                config.processing.enable_progress = p["enable_progress"].cast<bool>();
+            if (p.contains("tiling") && !p["tiling"].is_none()) {
                 auto t = p["tiling"].cast<py::dict>();
-                TilingDefaults td;
-                td.tile_width = t["tile_width"].cast<int>();
-                td.tile_height = t["tile_height"].cast<int>();
-                td.tile_overlap = t["tile_overlap"].cast<int>();
-                td.batch_size = t["batch_size"].cast<int>();
+                TilingDefaults td = config.processing.tiling.value_or(TilingDefaults{});
+                if (t.contains("tile_width"))
+                    td.tile_width = t["tile_width"].cast<int>();
+                if (t.contains("tile_height"))
+                    td.tile_height = t["tile_height"].cast<int>();
+                if (t.contains("tile_overlap"))
+                    td.tile_overlap = t["tile_overlap"].cast<int>();
+                if (t.contains("batch_size"))
+                    td.batch_size = t["batch_size"].cast<int>();
+                if (t.contains("pipeline_depth"))
+                    td.pipeline_depth = t["pipeline_depth"].cast<int>();
                 config.processing.tiling = td;
             }
         }
         
         if (d.contains("performance")) {
             auto p = d["performance"].cast<py::dict>();
-            config.performance.num_threads = p["num_threads"].cast<int>();
-            config.performance.enable_async = p["enable_async"].cast<bool>();
-            config.performance.memory_pool_size_mb = p["memory_pool_size_mb"].cast<int>();
-            config.performance.prefer_fp16 = p["prefer_fp16"].cast<bool>();
+            if (p.contains("num_threads"))
+                config.performance.num_threads = p["num_threads"].cast<int>();
+            if (p.contains("enable_async"))
+                config.performance.enable_async = p["enable_async"].cast<bool>();
+            if (p.contains("memory_pool_size_mb"))
+                config.performance.memory_pool_size_mb = p["memory_pool_size_mb"].cast<int>();
+            if (p.contains("prefer_fp16"))
+                config.performance.prefer_fp16 = p["prefer_fp16"].cast<bool>();
         }
         
         if (d.contains("log_level")) {

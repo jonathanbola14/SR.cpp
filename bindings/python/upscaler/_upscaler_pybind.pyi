@@ -128,7 +128,7 @@ class DeviceInfo:
     memory_free: int
     memory_total: int
     backend_type: int
-    backend_name: str
+    def backend_name(self) -> str: ...
     def to_dict(self) -> DeviceInfoDict: ...
 
 class ModelInfo:
@@ -151,14 +151,15 @@ class TilingConfig:
     tile_height: int
     tile_overlap: int
     batch_size: int
+    pipeline_depth: int
     def __init__(
         self,
         tile_width: int = 512,
         tile_height: int = 512,
         tile_overlap: int = 32,
-        batch_size: int = 1
+        batch_size: int = 1,
+        pipeline_depth: int = 2
     ) -> None: ...
-    def to_dict(self) -> TilingConfigDict: ...
 
 class ProcessOptions:
     scale_mode: int
@@ -177,17 +178,16 @@ class Context:
         model_path: Union[str, Path, bytes],
         backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
         device_id: int = -1
-    ) -> bool: ...
+    ) -> None: ...
     
     def load_model_from_buffer(
         self,
-        data: bytes,
+        buffer: bytes,
         backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
         device_id: int = -1
-    ) -> bool: ...
+    ) -> None: ...
     
     def get_model_type(self) -> int: ...
-    def get_model_type_name(self) -> str: ...
     def get_scale_factor(self) -> int: ...
     def get_input_channels(self) -> int: ...
     def get_output_channels(self) -> int: ...
@@ -199,9 +199,9 @@ class Context:
     
     def upscale(
         self,
-        image: Union[Array3D, Array4D, Float32Array],
-        scale_mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
-        out_shape: Optional[Tuple[int, int]] = None
+        input: Union[Array3D, Array4D, Float32Array],
+        mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
+        out_shape: Tuple[int, int] = ()
     ) -> Union[Array3D, Array4D]: ...
     
     def upscale_with_options(
@@ -212,7 +212,7 @@ class Context:
         output_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
         tiling: Optional[TilingConfig] = None,
         progress_callback: Optional[Callable[[float], bool]] = None,
-        out_shape: Optional[Tuple[int, int]] = None,
+        out_shape: Tuple[int, int] = (),
         *,
         blend_model: Optional[Union[str, Path, bytes]] = None,
         blend_context: Optional[Any] = None,
@@ -242,14 +242,14 @@ class Context:
 
     def upscale_async(
         self,
-        image: Union[Array3D, Array4D, Float32Array],
-        scale_mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
-        out_shape: Optional[Tuple[int, int]] = None
+        input: Union[Array3D, Array4D, Float32Array],
+        mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
+        out_shape: Tuple[int, int] = ()
     ) -> Union[Array3D, Array4D]: ...
     
     def wait(self) -> Union[Array3D, Array4D]: ...
     
-    def cancel(self) -> bool: ...
+    def cancel(self) -> None: ...
     
     def close(self) -> None: ...
     
@@ -287,16 +287,21 @@ def dtype_name(value: int) -> str: ...
 def error_code_name(value: int) -> str: ...
 def upscale_image(
     model_path: Union[str, Path],
-    image: Union[Array3D, Array4D],
-    scale_mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
-    out_shape: Optional[Tuple[int, int]] = None,
+    input: Union[Array3D, Array4D],
+    mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
+    out_shape: Tuple[int, int] = (),
     backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
     device_id: int = -1
 ) -> Union[Array3D, Array4D]: ...
 def upscale_image_with_options(
     model_path: Union[str, Path],
-    image: Union[Array3D, Array4D],
-    options: ProcessOptions,
+    input: Union[Array3D, Array4D],
+    scale_mode: Union[ScaleModeLiteral, int] = ScaleMode.BICUBIC,
+    input_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
+    output_dtype: Union[DataTypeLiteral, int] = DataType.FLOAT32,
+    tiling: Optional[TilingConfig] = None,
+    progress_callback: Optional[Callable[[float], bool]] = None,
+    out_shape: Tuple[int, int] = (),
     backend: Union[BackendTypeLiteral, int] = BackendType.AUTO,
     device_id: int = -1
 ) -> Union[Array3D, Array4D]: ...

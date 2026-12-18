@@ -3,6 +3,8 @@
  */
 #include "context.hpp"
 
+#include <exception>
+
 #include <pybind11/functional.h>
 #include <pybind11/pybind11.h>
 
@@ -49,29 +51,92 @@ void throw_if_cancelled(int result)
     }
 }
 
+// Resolve the requested output size from an optional (height, width) tuple.
+// Returns true when an explicit, non-zero size was supplied and must be
+// propagated to the C options. (0, 0) keeps the C API's documented meaning of
+// "derive from the scale factor" and is resolved here to H*scale / W*scale so
+// the allocated array matches what the library writes.
+bool resolve_out_shape(const py::tuple &out_shape, int H, int W, int scale, int &out_H,
+                       int &out_W)
+{
+    if (out_shape.size() == 0)
+    {
+        out_H = H * scale;
+        out_W = W * scale;
+        return false;
+    }
+    if (out_shape.size() != 2)
+    {
+        throw py::value_error("out_shape must be a (height, width) tuple");
+    }
+    out_H = out_shape[0].cast<int>();
+    out_W = out_shape[1].cast<int>();
+    if (out_H == 0 && out_W == 0)
+    {
+        out_H = H * scale;
+        out_W = W * scale;
+        return false;
+    }
+    if (out_H <= 0 || out_W <= 0)
+    {
+        throw py::value_error("out_shape height and width must both be positive");
+    }
+    return true;
+}
+
 } // namespace
 
-PyUpscalerContext::PyUpscalerContext() : ctx_(nullptr) {}
+PyUpscalerContext::PyUpscalerContext(BackendType backend, int device_id)
+    : ctx_(nullptr), default_backend_(backend), default_device_id_(device_id)
+{
+}
 
 PyUpscalerContext::~PyUpscalerContext() { close(); }
 
-    // Movable
-PyUpscalerContext::PyUpscalerContext(PyUpscalerContext &&other) noexcept : ctx_(std::move(other.ctx_)) {}
+// Movable: the async mutex is per-instance state, so it is default
+// constructed and the other fields are moved while holding the source lock.
+PyUpscalerContext::PyUpscalerContext(PyUpscalerContext &&other) noexcept
+{
+    std::lock_guard<std::mutex> lock(other.async_mutex_);
+    ctx_ = std::move(other.ctx_);
+    async_output_ = std::move(other.async_output_);
+    async_squeeze_ = other.async_squeeze_;
+    default_backend_ = other.default_backend_;
+    default_device_id_ = other.default_device_id_;
+}
 
 PyUpscalerContext &PyUpscalerContext::operator=(PyUpscalerContext &&other) noexcept {
     if (this != &other) {
-        close();
+        std::scoped_lock lock(async_mutex_, other.async_mutex_);
         ctx_ = std::move(other.ctx_);
+        async_output_ = std::move(other.async_output_);
+        async_squeeze_ = other.async_squeeze_;
+        default_backend_ = other.default_backend_;
+        default_device_id_ = other.default_device_id_;
     }
     return *this;
 }
 
 void PyUpscalerContext::load_model(const std::string &model_path, BackendType backend, int device_id) {
     close();
-    ctx_.reset(upscaler_init_from_file(
-                   model_path.c_str(), static_cast<upscaler_backend_type>(backend),
-                   device_id),
-               UpscalerDeleter{});
+    BackendType effective_backend = backend;
+    int effective_device_id = device_id;
+    if (effective_backend == BackendType::AUTO && default_backend_ != BackendType::AUTO) {
+        effective_backend = default_backend_;
+    }
+    if (effective_device_id < 0 && default_device_id_ >= 0) {
+        effective_device_id = default_device_id_;
+    }
+
+    struct upscaler_context *raw = nullptr;
+    {
+        py::gil_scoped_release release;
+        std::lock_guard<std::mutex> lock(async_mutex_);
+        raw = upscaler_init_from_file(model_path.c_str(),
+                                     static_cast<upscaler_backend_type>(effective_backend),
+                                     effective_device_id);
+    }
+    ctx_.reset(raw, UpscalerDeleter{});
     if (!ctx_) {
         throw std::runtime_error("Failed to load model: " + model_path + " - " +
                                  upscaler_get_last_error_message());
@@ -88,10 +153,24 @@ void PyUpscalerContext::load_model_from_buffer(py::bytes buffer, BackendType bac
     if (PyBytes_AsStringAndSize(buffer.ptr(), &data, &size) != 0) {
         throw py::error_already_set();
     }
-    ctx_.reset(upscaler_init_from_buffer(
-                   data, static_cast<size_t>(size), static_cast<upscaler_backend_type>(backend),
-                   device_id),
-               UpscalerDeleter{});
+    BackendType effective_backend = backend;
+    int effective_device_id = device_id;
+    if (effective_backend == BackendType::AUTO && default_backend_ != BackendType::AUTO) {
+        effective_backend = default_backend_;
+    }
+    if (effective_device_id < 0 && default_device_id_ >= 0) {
+        effective_device_id = default_device_id_;
+    }
+
+    struct upscaler_context *raw = nullptr;
+    {
+        py::gil_scoped_release release;
+        std::lock_guard<std::mutex> lock(async_mutex_);
+        raw = upscaler_init_from_buffer(data, static_cast<size_t>(size),
+                                        static_cast<upscaler_backend_type>(effective_backend),
+                                        effective_device_id);
+    }
+    ctx_.reset(raw, UpscalerDeleter{});
     if (!ctx_) {
         throw std::runtime_error("Failed to load model from buffer - " +
                                  std::string(upscaler_get_last_error_message()));
@@ -177,7 +256,12 @@ TilingConfig PyUpscalerContext::suggest_tiling(int width, int height, ScaleMode 
     c_options.output_dtype = static_cast<upscaler_dtype>(DataType::FLOAT32);
 
     upscaler_tiling_config c_tiling;
-    int result = upscaler_suggest_tiling(ctx_.get(), width, height, &c_options, &c_tiling);
+    int result;
+    {
+        auto ctx_snapshot = ctx_;
+        py::gil_scoped_release release;
+        result = upscaler_suggest_tiling(ctx_snapshot.get(), width, height, &c_options, &c_tiling);
+    }
     if (result != UPSCALER_SUCCESS) {
         throw std::runtime_error("suggest_tiling failed: " +
                                  std::string(upscaler_get_last_error_message()));
@@ -223,13 +307,8 @@ py::array_t<float> PyUpscalerContext::upscale(const py::array_t<float> &input, S
 
     // Determine output size
     int out_H, out_W;
-    if (out_shape.size() == 2) {
-        out_H = out_shape[0].cast<int>();
-        out_W = out_shape[1].cast<int>();
-    } else {
-        out_H = H * get_scale_factor();
-        out_W = W * get_scale_factor();
-    }
+    const bool explicit_out =
+        resolve_out_shape(out_shape, H, W, get_scale_factor(), out_H, out_W);
     int out_C = get_output_channels();
 
     // Create output array
@@ -237,10 +316,12 @@ py::array_t<float> PyUpscalerContext::upscale(const py::array_t<float> &input, S
     py::array_t<float> output(out_shape_vec);
     py::buffer_info out_buf = output.request();
 
-    // Ensure input is C-contiguous
-    py::array_t<float> input_contig = input;
-    if (!(input_contig.flags() & py::array::c_style)) {
-        input_contig = py::array_t<float>(input);
+    // Ensure input is C-contiguous: array_t copies keep a non-contiguous
+    // array unchanged when the dtype already matches, so force it here.
+    auto input_contig =
+        py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(input);
+    if (!input_contig) {
+        throw std::runtime_error("Failed to convert input to a contiguous float32 array");
     }
 
     // Call upscaler (GIL released: the library handles SIGINT natively
@@ -250,7 +331,7 @@ py::array_t<float> PyUpscalerContext::upscale(const py::array_t<float> &input, S
     {
         auto ctx_snapshot = ctx_; // keeps the C context alive across the release
         py::gil_scoped_release release;
-        if (out_shape.size() == 2) {
+        if (explicit_out) {
             result = upscaler_process_ex(
                 ctx_snapshot.get(), static_cast<const float *>(input_contig.data()), N, H, W,
                 C, static_cast<float *>(out_buf.ptr), out_H, out_W,
@@ -312,13 +393,8 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
     }
 
     int out_H, out_W;
-    if (out_shape.size() == 2) {
-        out_H = out_shape[0].cast<int>();
-        out_W = out_shape[1].cast<int>();
-    } else {
-        out_H = H * get_scale_factor();
-        out_W = W * get_scale_factor();
-    }
+    const bool explicit_out =
+        resolve_out_shape(out_shape, H, W, get_scale_factor(), out_H, out_W);
     int out_C = get_output_channels();
 
     // Determine output dtype
@@ -340,14 +416,9 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
     py::array output(out_dtype, out_shape_vec);
     py::buffer_info out_buf = output.request();
 
-    // Ensure input is C-contiguous and convert to requested input dtype
-    py::array input_contig = input;
-    if (!(input_contig.flags() & py::array::c_style)) {
-        input_contig = py::array(input);
-    }
-
-    // Convert input dtype if needed (match ctypes bindings behavior)
-    py::array input_converted = input_contig;
+    // Convert to the requested input dtype, then force C-contiguity:
+    // py::array(obj) returns obj unchanged when it is already an array, so
+    // it does not make a strided/negative-stride view contiguous.
     py::dtype target_input_dtype;
     switch (input_dtype) {
     case DataType::FLOAT32:
@@ -362,11 +433,13 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
     default:
         target_input_dtype = py::dtype::of<float>();
     }
+    py::array input_converted = input;
     if (!input_converted.dtype().is(target_input_dtype)) {
         input_converted = input_converted.attr("astype")(target_input_dtype);
     }
-    if (!(input_converted.flags() & py::array::c_style)) {
-        input_converted = py::array(input_converted);
+    input_converted = py::array::ensure(input_converted, py::array::c_style);
+    if (!input_converted) {
+        throw std::runtime_error("Failed to convert input to a C-contiguous array");
     }
 
     // Build C options
@@ -374,7 +447,7 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
     c_options.scale_mode = static_cast<upscaler_scale_mode>(scale_mode);
     c_options.input_dtype = static_cast<upscaler_dtype>(input_dtype);
     c_options.output_dtype = static_cast<upscaler_dtype>(output_dtype);
-    if (out_shape.size() == 2)
+    if (explicit_out)
     {
         // Propagate the explicit size the output array was allocated with.
         c_options.out_H = out_H;
@@ -393,23 +466,33 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
     // NOTE: use py::object + cast to py::function here (not py::function as the
     // parameter type) because pybind11 >= 3 rejects None for py::function
     // parameters, which also breaks the default value py::none().
-    py::function progress_cb_holder;
+    // Progress callback state: the C callback only receives a void*, so the
+    // callable and any exception it raises travel together in one struct.
+    struct ProgressCallbackState {
+        py::function callback;
+        std::exception_ptr error;
+    };
+    std::optional<ProgressCallbackState> progress_state;
     if (!progress_callback.is_none()) {
-        progress_cb_holder = progress_callback.cast<py::function>();
+        progress_state.emplace();
+        progress_state->callback = progress_callback.cast<py::function>();
         c_options.progress_cb = [](float progress, void *user_data) -> int {
             // Invoked from C while the GIL is released around the call:
             // reacquire it before touching Python objects. (Safe when the
             // GIL is already held by this thread.)
             py::gil_scoped_acquire acquire;
-            auto *callback = static_cast<py::function *>(user_data);
+            auto *state = static_cast<ProgressCallbackState *>(user_data);
             try {
-                py::object result = (*callback)(progress);
+                py::object result = state->callback(progress);
                 return result.cast<bool>() ? 1 : 0;
             } catch (...) {
-                return 0; // Cancel on exception
+                // Cancel now and re-raise the original exception after the C
+                // call returns (see below) instead of swallowing it.
+                state->error = std::current_exception();
+                return 0;
             }
         };
-        c_options.progress_user_data = &progress_cb_holder;
+        c_options.progress_user_data = &*progress_state;
     }
 
     // Call upscaler with options (GIL released; the progress callback
@@ -421,6 +504,12 @@ py::array PyUpscalerContext::upscale_with_options(const py::array &input, ScaleM
         result = upscaler_process_with_options(
             ctx_snapshot.get(), static_cast<const void *>(input_converted.data()), N, H, W, C,
             static_cast<void *>(out_buf.ptr), &c_options);
+    }
+
+    // A raised progress callback cancels the C call; re-raise its original
+    // exception rather than reporting it as a generic cancellation.
+    if (progress_state && progress_state->error) {
+        std::rethrow_exception(progress_state->error);
     }
     throw_if_cancelled(result);
 
@@ -472,13 +561,7 @@ py::array_t<float> PyUpscalerContext::upscale_async(const py::array_t<float> &in
     }
 
     int out_H, out_W;
-    if (out_shape.size() == 2) {
-        out_H = out_shape[0].cast<int>();
-        out_W = out_shape[1].cast<int>();
-    } else {
-        out_H = H * get_scale_factor();
-        out_W = W * get_scale_factor();
-    }
+    resolve_out_shape(out_shape, H, W, get_scale_factor(), out_H, out_W);
     int out_C = get_output_channels();
 
     // Create output array
@@ -486,15 +569,18 @@ py::array_t<float> PyUpscalerContext::upscale_async(const py::array_t<float> &in
     py::array_t<float> output(out_shape_vec);
     py::buffer_info out_buf = output.request();
 
-    py::array_t<float> input_contig = input;
-    if (!(input_contig.flags() & py::array::c_style)) {
-        input_contig = py::array_t<float>(input);
+    // Force C-contiguity (an array_t copy is a no-op for matching dtypes).
+    auto input_contig =
+        py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(input);
+    if (!input_contig) {
+        throw std::runtime_error("Failed to convert input to a contiguous float32 array");
     }
 
     int result;
     {
         auto ctx_snapshot = ctx_;
         py::gil_scoped_release release;
+        std::lock_guard<std::mutex> lock(async_mutex_);
         result = upscaler_process_async(
             ctx_snapshot.get(), static_cast<const float *>(input_contig.data()), N, H, W, C,
             static_cast<float *>(out_buf.ptr), out_H, out_W,
@@ -534,6 +620,7 @@ py::array_t<float> PyUpscalerContext::wait() {
     {
         auto ctx_snapshot = ctx_;
         py::gil_scoped_release release;
+        std::lock_guard<std::mutex> lock(async_mutex_);
         result = upscaler_wait(ctx_snapshot.get());
     }
     if (result == UPSCALER_ERROR_PROGRESS_CANCELLED)
@@ -574,7 +661,16 @@ void PyUpscalerContext::cancel() {
     if (!ctx_)
         throw std::runtime_error("No model loaded");
     auto ctx_snapshot = ctx_;
-    int result = upscaler_cancel(ctx_snapshot.get());
+    int result;
+    {
+        // Serialize with wait()/upscale_async(): both the C wait and cancel
+        // paths free the async event/input buffer, so running them
+        // concurrently double-frees. The lock is taken without the GIL to
+        // avoid a lock-order inversion with a thread blocked in the library.
+        py::gil_scoped_release release;
+        std::lock_guard<std::mutex> lock(async_mutex_);
+        result = upscaler_cancel(ctx_snapshot.get());
+    }
     if (result != UPSCALER_SUCCESS) {
         throw std::runtime_error("Cancel failed: " +
                                  std::string(upscaler_get_last_error_message()));
@@ -587,9 +683,13 @@ void PyUpscalerContext::cancel() {
     // Static methods
 std::vector<DeviceInfo> PyUpscalerContext::enumerate_devices(BackendType backend_type) {
     std::vector<upscaler_device_info> devices(16);
-    int count = upscaler_enumerate_devices(
-        static_cast<upscaler_backend_type>(backend_type), devices.data(),
-        static_cast<int>(devices.size()));
+    int count;
+    {
+        py::gil_scoped_release release;
+        count = upscaler_enumerate_devices(
+            static_cast<upscaler_backend_type>(backend_type), devices.data(),
+            static_cast<int>(devices.size()));
+    }
 
     std::vector<DeviceInfo> result;
     if (count > 0) {
@@ -624,7 +724,24 @@ std::tuple<int, int, int> PyUpscalerContext::version_info() {
                            upscaler_version_patch());
 }
 
-void PyUpscalerContext::close() { ctx_.reset(); }
+void PyUpscalerContext::close() {
+    {
+        // Serialize with an in-flight async C call. If another thread holds
+        // the lock, wait for it without the GIL (it may need the GIL back
+        // before releasing the lock), and drop the lock before reacquiring.
+        std::unique_lock<std::mutex> lock(async_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            py::gil_scoped_release release;
+            lock.lock();
+            lock.unlock();
+        }
+    }
+    ctx_.reset();
+    // The pending async frame is owned here until wait()/cancel() hands it
+    // out; drop it together with the context.
+    async_output_ = py::array_t<float>();
+    async_squeeze_ = false;
+}
 
 PyUpscalerContext::operator bool() const { return ctx_ != nullptr; }
 
@@ -653,15 +770,16 @@ py::array upscale_image_with_options_func(
         tiling_ptr = &tiling_local;
     }
 
-    // Dispatch based on input dtype
+    // Dispatch on the numpy buffer format code: float32 "f", uint8 "B" and
+    // float16 "e" (uint16 is "H" -- it is not a float16 buffer and is not
+    // supported). The C API interprets the bytes according to input_dtype.
     py::buffer_info buf = input.request();
     if (buf.format == py::format_descriptor<float>::format()) {
-        return ctx.upscale_with_options(input.cast<py::array_t<float>>(), scale_mode, input_dtype, output_dtype, tiling_ptr, progress_callback, out_shape);
+        return ctx.upscale_with_options(input, scale_mode, input_dtype, output_dtype, tiling_ptr, progress_callback, out_shape);
     } else if (buf.format == py::format_descriptor<uint8_t>::format()) {
-        return ctx.upscale_with_options(input.cast<py::array_t<uint8_t>>(), scale_mode, input_dtype, output_dtype, tiling_ptr, progress_callback, out_shape);
-    } else if (buf.format == py::format_descriptor<uint16_t>::format()) {
-        // Treat uint16 as float16
-        return ctx.upscale_with_options(input.cast<py::array_t<uint16_t>>(), scale_mode, input_dtype, output_dtype, tiling_ptr, progress_callback, out_shape);
+        return ctx.upscale_with_options(input, scale_mode, input_dtype, output_dtype, tiling_ptr, progress_callback, out_shape);
+    } else if (buf.format == "e") {
+        return ctx.upscale_with_options(input, scale_mode, input_dtype, output_dtype, tiling_ptr, progress_callback, out_shape);
     }
 
     throw std::runtime_error("Unsupported input dtype: " +
@@ -675,13 +793,13 @@ PyUpscalerContext create_context_from_config(
     int backend_type,
     int device_id
 ) {
-    PyUpscalerContext ctx;
     upscaler_set_log_level(log_level);
     if (num_threads > 0) {
         upscaler_set_num_threads(num_threads);
     }
-    // Note: Backend and model loading must be done separately by user
-    return ctx;
+    // backend/device become the context defaults: load_model() uses them when
+    // the caller passes AUTO / -1.
+    return PyUpscalerContext(static_cast<BackendType>(backend_type), device_id);
 }
 
 void bind_context(py::module_ &m) {

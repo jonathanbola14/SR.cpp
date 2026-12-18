@@ -120,6 +120,22 @@ extern "C"
     } upscaler_tiling_config;
 
     // Default tiling configuration
+#ifdef __cplusplus
+    // C++ factory: designated initializers require C++20 and this header sets no
+    // C++ standard, so build the defaults field by field instead.
+    constexpr upscaler_tiling_config upscaler_default_tiling_config()
+    {
+        upscaler_tiling_config config{};
+        config.tile_width = 512;
+        config.tile_height = 512;
+        config.tile_overlap = 32;
+        config.batch_size = 1;
+        config.pipeline_depth = 2; // Default K=2 for async pipeline
+        return config;
+    }
+    static constexpr upscaler_tiling_config UPSCALER_TILING_DEFAULT =
+        upscaler_default_tiling_config();
+#else
     static const upscaler_tiling_config UPSCALER_TILING_DEFAULT = {
         .tile_width = 512,
         .tile_height = 512,
@@ -127,6 +143,7 @@ extern "C"
         .batch_size = 1,
         .pipeline_depth = 2, // Default K=2 for async pipeline
     };
+#endif
 
     // Processing options
     typedef struct
@@ -146,6 +163,23 @@ extern "C"
     } upscaler_process_options;
 
     // Default processing options
+#ifdef __cplusplus
+    constexpr upscaler_process_options upscaler_default_process_options()
+    {
+        upscaler_process_options options{};
+        options.scale_mode = UPSCALER_SCALE_MODE_BICUBIC;
+        options.input_dtype = UPSCALER_DTYPE_FLOAT32;
+        options.output_dtype = UPSCALER_DTYPE_FLOAT32;
+        options.tiling = nullptr;
+        options.progress_cb = nullptr;
+        options.progress_user_data = nullptr;
+        options.out_H = 0;
+        options.out_W = 0;
+        return options;
+    }
+    static constexpr upscaler_process_options UPSCALER_PROCESS_OPTIONS_DEFAULT =
+        upscaler_default_process_options();
+#else
     static const upscaler_process_options UPSCALER_PROCESS_OPTIONS_DEFAULT = {
         .scale_mode = UPSCALER_SCALE_MODE_BICUBIC,
         .input_dtype = UPSCALER_DTYPE_FLOAT32,
@@ -156,6 +190,7 @@ extern "C"
         .out_H = 0,
         .out_W = 0,
     };
+#endif
 
     // Initialize upscaler from a GGUF model file with optional backend selection
     // Returns NULL on failure, use upscaler_get_last_error() for details
@@ -291,8 +326,10 @@ extern "C"
 
 // C++ API
 #ifdef __cplusplus
+#include <cstdint>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -414,10 +451,24 @@ namespace upscaler
         {
             check_initialized();
             int scale = get_scale_factor();
-            int out_H = H * scale;
-            int out_W = W * scale;
+            const int64_t out_H64 = static_cast<int64_t>(H) * scale;
+            const int64_t out_W64 = static_cast<int64_t>(W) * scale;
+            if (out_H64 > std::numeric_limits<int>::max() ||
+                out_W64 > std::numeric_limits<int>::max())
+            {
+                throw UpscalerError("Scaled output dimensions overflow",
+                                    UPSCALER_ERROR_INVALID_ARGUMENT);
+            }
+            int out_H = static_cast<int>(out_H64);
+            int out_W = static_cast<int>(out_W64);
             int out_C = get_output_channels();
-            output.resize(N * out_H * out_W * out_C);
+            const size_t input_count = checked_element_count(N, H, W, C);
+            if (input.size() < input_count)
+            {
+                throw UpscalerError("Input buffer smaller than N*H*W*C",
+                                    UPSCALER_ERROR_INVALID_ARGUMENT);
+            }
+            output.resize(checked_element_count(N, out_H, out_W, out_C));
             int result = upscaler_process(ctx_, input.data(), N, H, W, C, output.data());
             if (result != UPSCALER_SUCCESS)
             {
@@ -434,7 +485,13 @@ namespace upscaler
         {
             check_initialized();
             int out_C = get_output_channels();
-            output.resize(N * out_H * out_W * out_C);
+            const size_t input_count = checked_element_count(N, H, W, C);
+            if (input.size() < input_count)
+            {
+                throw UpscalerError("Input buffer smaller than N*H*W*C",
+                                    UPSCALER_ERROR_INVALID_ARGUMENT);
+            }
+            output.resize(checked_element_count(N, out_H, out_W, out_C));
             int result = upscaler_process_ex(ctx_, input.data(), N, H, W, C, output.data(), out_H,
                                              out_W, mode);
             if (result != UPSCALER_SUCCESS)
@@ -467,7 +524,13 @@ namespace upscaler
         {
             check_initialized();
             int out_C = get_output_channels();
-            output.resize(N * out_H * out_W * out_C);
+            const size_t input_count = checked_element_count(N, H, W, C);
+            if (input.size() < input_count)
+            {
+                throw UpscalerError("Input buffer smaller than N*H*W*C",
+                                    UPSCALER_ERROR_INVALID_ARGUMENT);
+            }
+            output.resize(checked_element_count(N, out_H, out_W, out_C));
             int result = upscaler_process_async(ctx_, input.data(), N, H, W, C, output.data(),
                                                 out_H, out_W, mode);
             if (result != UPSCALER_SUCCESS)
@@ -591,6 +654,35 @@ namespace upscaler
                 throw UpscalerError("Context not initialized", UPSCALER_ERROR_NOT_INITIALIZED);
         }
 
+        // Multiply N*H*W*C into a size_t, rejecting negative dimensions and any
+        // overflow (the int product used to wrap for large frames).
+        static size_t checked_element_count(int N, int H, int W, int C)
+        {
+            if (N < 0 || H < 0 || W < 0 || C < 0)
+            {
+                throw UpscalerError("Negative dimension in processing request",
+                                    UPSCALER_ERROR_INVALID_ARGUMENT);
+            }
+            const int dims[4] = {N, H, W, C};
+            uint64_t count = 1;
+            for (int dim : dims)
+            {
+                const uint64_t d = static_cast<uint64_t>(dim);
+                if (d != 0 && count > std::numeric_limits<uint64_t>::max() / d)
+                {
+                    throw UpscalerError("Processing size overflows",
+                                        UPSCALER_ERROR_INVALID_ARGUMENT);
+                }
+                count *= d;
+            }
+            if (count > std::numeric_limits<size_t>::max())
+            {
+                throw UpscalerError("Processing size overflows size_t",
+                                    UPSCALER_ERROR_INVALID_ARGUMENT);
+            }
+            return static_cast<size_t>(count);
+        }
+
         struct upscaler_context *ctx_;
     };
 
@@ -624,10 +716,11 @@ namespace upscaler
         int tile_height = 512;
         int tile_overlap = 32;
         int batch_size = 1;
+        int pipeline_depth = 2;
 
         operator upscaler_tiling_config() const
         {
-            return {tile_width, tile_height, tile_overlap, batch_size};
+            return {tile_width, tile_height, tile_overlap, batch_size, pipeline_depth};
         }
     };
 
@@ -652,9 +745,12 @@ namespace upscaler
             opts.out_W = out_W;
             if (tiling.has_value())
             {
-                static upscaler_tiling_config tiling_config; // Will be set per-call
-                tiling_config = static_cast<upscaler_tiling_config>(tiling.value());
-                opts.tiling = &tiling_config;
+                // Per-object storage: a function-local static here aliased between
+                // calls and raced across threads. The returned pointer stays valid
+                // as long as this ProcessOptions object lives (same contract as
+                // progress_user_data below).
+                tiling_config_storage = static_cast<upscaler_tiling_config>(tiling.value());
+                opts.tiling = &tiling_config_storage;
             }
             if (progress_callback)
             {
@@ -669,6 +765,9 @@ namespace upscaler
             }
             return opts;
         }
+
+        // Backing store for to_c_options(); mutable so const objects can convert.
+        mutable upscaler_tiling_config tiling_config_storage{};
     };
 
 } // namespace upscaler

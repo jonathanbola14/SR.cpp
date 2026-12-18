@@ -4,6 +4,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -36,7 +37,9 @@ using UpscalerPtr = std::shared_ptr<struct upscaler_context>;
 
 class PyUpscalerContext {
 public:
-    PyUpscalerContext();
+    // backend/device_id are stored as defaults for load_model(): they are
+    // used when the caller passes AUTO / -1 (see from_config()).
+    PyUpscalerContext(BackendType backend = BackendType::AUTO, int device_id = -1);
 
     ~PyUpscalerContext();
 
@@ -131,6 +134,13 @@ private:
     UpscalerPtr ctx_;
     py::array_t<float> async_output_;
     bool async_squeeze_ = false;
+    // Serializes the async C calls (upscale_async/wait/cancel) and context
+    // teardown/reload. Acquired with the GIL released: a thread may hold it
+    // while blocked inside the library and needing the GIL back afterwards.
+    std::mutex async_mutex_;
+    // Defaults from from_config(), applied by load_model() for AUTO / -1.
+    BackendType default_backend_ = BackendType::AUTO;
+    int default_device_id_ = -1;
 };
 
 // Convenience functions for one-shot upscale (defined in context.cpp)

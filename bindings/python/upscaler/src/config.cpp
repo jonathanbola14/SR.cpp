@@ -109,17 +109,23 @@ UpscalerConfig load_config_from_env() {
     // Tiling
     if (const char *env = std::getenv("UPSCALER_TILE_WIDTH")) {
         if (config.processing.tiling.has_value()) {
-            config.processing.tiling->tile_width = std::stoi(env);
+            try {
+                config.processing.tiling->tile_width = std::stoi(env);
+            } catch (...) {}
         }
     }
     if (const char *env = std::getenv("UPSCALER_TILE_HEIGHT")) {
         if (config.processing.tiling.has_value()) {
-            config.processing.tiling->tile_height = std::stoi(env);
+            try {
+                config.processing.tiling->tile_height = std::stoi(env);
+            } catch (...) {}
         }
     }
     if (const char *env = std::getenv("UPSCALER_TILE_OVERLAP")) {
         if (config.processing.tiling.has_value()) {
-            config.processing.tiling->tile_overlap = std::stoi(env);
+            try {
+                config.processing.tiling->tile_overlap = std::stoi(env);
+            } catch (...) {}
         }
     }
     
