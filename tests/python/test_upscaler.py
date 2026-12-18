@@ -58,6 +58,24 @@ def realplksr_model_path():
     return str(path)
 
 
+@pytest.fixture(scope="session")
+def srcnn_models():
+    """Converted SRCNN models by scale (optional, generated from models/SRCNN)."""
+    models_dir = Path(__file__).resolve().parents[2] / "models" / "SRCNN"
+    found = {}
+    for scale in (2, 3, 4):
+        matches = sorted(models_dir.glob(f"srcnn_x{scale}-*.gguf"))
+        if matches:
+            found[scale] = str(matches[0])
+    if not found:
+        pytest.skip(
+            f"No SRCNN GGUF models in {models_dir}. Convert them with: "
+            "python scripts/convert_model.py --input models/SRCNN/srcnn_x4-*.pth "
+            "--output models/SRCNN/srcnn_x4-*.gguf --arch srcnn --scale 4"
+        )
+    return found
+
+
 def create_test_image(h=64, w=64, c=3) -> np.ndarray:
     """Create a test gradient image."""
     y, x = np.mgrid[0:h, 0:w]
@@ -159,6 +177,43 @@ def test_realplksr_1x(realplksr_model_path: str, lib_path: Optional[str] = None)
         assert np.isfinite(out).all(), "Output contains non-finite values"
 
     print("RealPLKSR 1x: PASSED")
+
+
+@pytest.mark.parametrize("scale", [2, 3, 4])
+def test_srcnn_rgb_upscale(srcnn_models, scale: int, lib_path: Optional[str] = None):
+    """SRCNN Y-channel models are fed luminance and returned as RGB."""
+    path = srcnn_models.get(scale)
+    if path is None:
+        pytest.skip(f"No SRCNN x{scale} model converted")
+
+    def ctx_attr(ctx, name):
+        # ctypes exposes properties, pybind11 exposes get_*() methods.
+        if hasattr(ctx, name):
+            return getattr(ctx, name)
+        return getattr(ctx, f"get_{name}")()
+
+    print(f"\n=== Testing SRCNN x{scale} ===")
+    with _make_context(lib_path) as ctx:
+        ctx.load_model(path, backend=upscaler.BackendType.CPU)
+        assert ctx_attr(ctx, "model_type") == upscaler.ModelType.SRCNN
+        assert ctx_attr(ctx, "scale_factor") == scale
+        assert ctx_attr(ctx, "input_channels") == 3
+        assert ctx_attr(ctx, "output_channels") == 3
+
+        img = create_test_image(8, 8, 3)
+        out = ctx.upscale(img)
+        print(f"  Output shape: {out.shape}")
+        assert out.shape == (8 * scale, 8 * scale, 3)
+        assert np.isfinite(out).all(), "Output contains non-finite values"
+
+        # Grey input has zero chroma, so the RGB output must stay grey.
+        grey = np.full((8, 8, 3), 0.5, dtype=np.float32)
+        gout = ctx.upscale(grey)
+        assert gout.shape == out.shape
+        assert np.allclose(gout[..., 0], gout[..., 1], atol=1e-4)
+        assert np.allclose(gout[..., 1], gout[..., 2], atol=1e-4)
+
+    print(f"SRCNN x{scale}: PASSED")
 
 
 def test_ctypes_backend(model_path: str, lib_path: str = None):

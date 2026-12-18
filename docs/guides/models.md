@@ -103,6 +103,17 @@ should reference this file instead of restating them.
 
 ### SRCNN / FSRCNN / ESPCN / VDSR (`"srcnn"`, `"fsrcnn"`, `"espcn"`, `"vdsr"`)
 - All four strings map to the same builder (`UPSCALER_MODEL_SRCNN`)
+- **Checkpoint layouts**: classic SRCNN (`features.*` → `map.*` → `reconstruction`),
+  ESPCN (`features.*` → `upsample`/`deconv`/`pixel_shuffle`), and generic
+  `conv1`, `conv2`, ... exports (FSRCNN/VDSR). An unrecognized layout is a graph
+  build error, not a silent interpolation fallback.
+- **Luminance models**: when the first conv takes 1 channel but the context input is
+  3-channel RGB, the builder converts to YCbCr, runs the network on Y, and
+  recombines the result with bicubically upsampled chroma. The model stays usable
+  with ordinary RGB images and `upscaler.input_channels = 3`.
+- **Converting**: the converter stores PyTorch names verbatim, so no renaming is
+  needed, e.g.
+  `.venv/bin/python scripts/convert_model.py --input models/SRCNN/srcnn_x4-T91-7c460643.pth --output models/SRCNN/srcnn_x4-T91-7c460643.gguf --arch srcnn --scale 4`
 
 ### BasicVSR (`"basicvsr"`) / IconVSR (`"iconvsr"`) — video
 - Video super-resolution builders.
@@ -143,7 +154,7 @@ compute shader, `GGML_VK_CONV2D_DIRECT=1`, also exists but measured
 | SRVGG (`srvgg`, `realesrgan-anime`, `realesrgan-video`) | 2 (body loop + final) | runtime; conventionally 3x3 |
 | Real-ESRGAN / ESRGAN | 4 (ESRGAN delegates to Real-ESRGAN) | runtime; conventionally 3x3 (`body.0` documented 3x3) |
 | Waifu2x | 5 (input, 2× resblock, upconv, output) | runtime; conventionally 3x3 |
-| SRCNN / FSRCNN / ESPCN / VDSR | 5 (ESPCN branch: 3; SRCNN branch: 2) | runtime; SRCNN conv1 9x9, FSRCNN 5x5 + 1x1/3x3 middle, VDSR 3x3, ESPCN features 5x5 |
+| SRCNN / FSRCNN / ESPCN / VDSR | 5 (ESPCN branch: 3; classic SRCNN branch: features + map + reconstruction, plus RGB↔YCbCr elementwise ops) | runtime; SRCNN 9x9 + 5x5 + 5x5, FSRCNN 5x5 + 1x1/3x3 middle, VDSR 3x3, ESPCN features 5x5 |
 | HAT | 7 (incl. 1x1 channel attention on GAP output) | runtime; conventionally 3x3 + 1x1 CA |
 | RCAN | 7 (incl. 1x1 channel attention on GAP output) | runtime; conventionally 3x3 + 1x1 CA |
 | DAT | `dat_conv` central helper (16 indirect sites) + 1 direct upsample conv + depthwise convs via `apply_depthwise_conv_direct()` (pad also derived; fast CPU/F32 path is a custom op, otherwise the single `GGML_OP_CONV_2D_DW` node from `ggml_conv_2d_dw_direct`) | runtime; conventionally 3x3, 1x1 interactions, 3x3 depthwise |
