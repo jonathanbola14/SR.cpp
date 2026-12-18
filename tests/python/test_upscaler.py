@@ -97,19 +97,16 @@ def load_ppm(path: str) -> np.ndarray:
 def test_enumerate_devices():
     """Test device enumeration."""
     print("\n=== Testing device enumeration ===")
-    try:
-        # Test all backends
-        for backend_name in ["AUTO", "CPU", "CUDA", "VULKAN", "METAL", "OPENCL", "SYCL"]:
-            if hasattr(upscaler.BackendType, backend_name):
-                backend = getattr(upscaler.BackendType, backend_name)
-                devices = upscaler.enumerate_devices(backend)
-                print(f"  {backend_name}: {len(devices)} device(s)")
-                for dev in devices:
-                    print(
-                        f"    Device {dev['device_id']}: {dev['name']} (mem: {dev['memory_free']}/{dev['memory_total']})"
-                    )
-    except Exception as e:
-        print(f"  Device enumeration failed: {e}")
+    # Test all backends (a backend compiled out simply returns no devices)
+    for backend_name in ["AUTO", "CPU", "CUDA", "VULKAN", "METAL", "OPENCL", "SYCL"]:
+        if hasattr(upscaler.BackendType, backend_name):
+            backend = getattr(upscaler.BackendType, backend_name)
+            devices = upscaler.enumerate_devices(backend)
+            print(f"  {backend_name}: {len(devices)} device(s)")
+            for dev in devices:
+                print(
+                    f"    Device {dev['device_id']}: {dev['name']} (mem: {dev['memory_free']}/{dev['memory_total']})"
+                )
 
     print("Device enumeration: PASSED")
 
@@ -117,24 +114,37 @@ def test_enumerate_devices():
 def test_string_helpers():
     """Test string conversion helpers."""
     print("\n=== Testing string helpers ===")
-    try:
-        print(f"  ModelType.REALESRGAN: {upscaler.model_type_name(upscaler.ModelType.REALESRGAN)}")
-        print(f"  ModelType.REALPLKSR: {upscaler.model_type_name(upscaler.ModelType.REALPLKSR)}")
-        print(f"  BackendType.VULKAN: {upscaler.backend_type_name(upscaler.BackendType.VULKAN)}")
-        print(f"  ScaleMode.BICUBIC: {upscaler.scale_mode_name(upscaler.ScaleMode.BICUBIC)}")
-        print(f"  DataType.FLOAT32: {upscaler.dtype_name(upscaler.DataType.FLOAT32)}")
-        print(f"  ErrorCode.SUCCESS: {upscaler.error_code_name(upscaler.ErrorCode.SUCCESS)}")
-    except Exception as e:
-        print(f"  String helpers failed: {e}")
+    print(f"  ModelType.REALESRGAN: {upscaler.model_type_name(upscaler.ModelType.REALESRGAN)}")
+    print(f"  ModelType.REALPLKSR: {upscaler.model_type_name(upscaler.ModelType.REALPLKSR)}")
+    print(f"  BackendType.VULKAN: {upscaler.backend_type_name(upscaler.BackendType.VULKAN)}")
+    print(f"  ScaleMode.BICUBIC: {upscaler.scale_mode_name(upscaler.ScaleMode.BICUBIC)}")
+    print(f"  DataType.FLOAT32: {upscaler.dtype_name(upscaler.DataType.FLOAT32)}")
+    print(f"  ErrorCode.SUCCESS: {upscaler.error_code_name(upscaler.ErrorCode.SUCCESS)}")
+    assert upscaler.model_type_name(upscaler.ModelType.REALESRGAN)
+    assert upscaler.backend_type_name(upscaler.BackendType.VULKAN)
+    assert upscaler.scale_mode_name(upscaler.ScaleMode.BICUBIC)
+    assert upscaler.dtype_name(upscaler.DataType.FLOAT32)
+    assert upscaler.error_code_name(upscaler.ErrorCode.SUCCESS)
 
     print("String helpers: PASSED")
+
+
+def _make_context(lib_path: Optional[str] = None):
+    """Build a Context, passing lib_path only where the binding supports it.
+
+    The ctypes UpscalerContext takes an optional lib_path; the pybind11
+    Context takes no constructor arguments.
+    """
+    if getattr(upscaler, "__binding__", None) == "ctypes":
+        return upscaler.Context(lib_path)
+    return upscaler.Context()
 
 
 def test_realplksr_1x(realplksr_model_path: str, lib_path: Optional[str] = None):
     """Test 1x RealPLKSR denoise model (output keeps the input resolution)."""
     print("\n=== Testing RealPLKSR 1x ===")
 
-    with upscaler.Context(lib_path) as ctx:
+    with _make_context(lib_path) as ctx:
         ctx.load_model(realplksr_model_path, backend=upscaler.BackendType.CPU)
         print(f"  Model type: {ctx.model_type_name}")
         print(f"  Scale factor: {ctx.scale_factor}x")
@@ -279,19 +289,14 @@ def test_ctypes_backend(model_path: str, lib_path: str = None):
 def test_pybind11_backend(model_path: str):
     """Test pybind11 backend directly."""
     print("\n=== Testing pybind11 backend ===")
-    try:
-        from upscaler._upscaler import (
-            Context,
-            ScaleMode,
-            BackendType,
-            ModelType,
-            ErrorCode,
-            DataType,
-            TilingConfig,
-        )
-    except ImportError:
-        print("pybind11 module not available, skipping")
-        return
+    pybind = pytest.importorskip("upscaler._upscaler", reason="pybind11 module not available")
+    Context = pybind.Context
+    ScaleMode = pybind.ScaleMode
+    BackendType = pybind.BackendType
+    ModelType = pybind.ModelType
+    ErrorCode = pybind.ErrorCode
+    DataType = pybind.DataType
+    TilingConfig = pybind.TilingConfig
 
     # Test with auto backend
     with Context() as ctx:
@@ -362,19 +367,29 @@ def test_pybind11_backend(model_path: str):
 
         # Test async processing
         print("Testing async processing...")
+        main_out = ctx.upscale(img)
         async_out = ctx.upscale_async(img, out_shape=(100, 100))
         print(f"  Async started, output shape: {async_out.shape}")
         result = ctx.wait()
         print(f"  Async completed, result shape: {result.shape}")
+        assert result.shape == (100, 100, 3)
 
-        # Test cancel
+        # Test cancel: cancel() drains the pending operation, so a later
+        # wait() must not hand back a stale frame (bindings raise RuntimeError
+        # or return an empty array), and the context stays usable afterwards.
         print("Testing cancel...")
         ctx.upscale_async(img)
         ctx.cancel()
+        try:
+            drained = ctx.wait()
+        except RuntimeError:
+            drained = None
+        assert drained is None or drained.size == 0, "wait() returned a stale result after cancel"
+        assert ctx.upscale(img).shape == (128, 128, 3)
         print("  Cancelled successfully")
 
-        # Save output
-        save_ppm("test_output_pybind.ppm", out)
+        # Save the main (non-async) output
+        save_ppm("test_output_pybind.ppm", main_out)
         print("Saved test_output_pybind.ppm")
 
     print("pybind11 backend: PASSED")
@@ -419,6 +434,17 @@ def test_unified_api(model_path: str):
     print("Unified API: PASSED")
 
 
+def _expected_exception(name: str):
+    """ctypes exception class when exported, else the binding-agnostic base.
+
+    The pybind11-only install does not export the ctypes exception classes
+    (the unified API degrades them to None), so fall back to Exception while
+    still requiring the call to fail.
+    """
+    exc = getattr(upscaler, name, None)
+    return exc if exc is not None else Exception
+
+
 def test_error_handling(model_path: str):
     """Test error handling."""
     print("\n=== Testing error handling ===")
@@ -427,34 +453,22 @@ def test_error_handling(model_path: str):
         ctx.load_model(model_path)
 
         # Wrong channel count
-        try:
-            bad_img = create_test_image(32, 32, 1)  # 1 channel instead of 3
-            ctx.upscale(bad_img)
-            print("ERROR: Should have raised exception for wrong channels")
-        except upscaler.ChannelMismatchError as e:
-            print(f"  Correctly caught channel mismatch: {e}")
-        except Exception as e:
-            print(f"  Caught exception (type: {type(e).__name__}): {e}")
+        with pytest.raises(_expected_exception("ChannelMismatchError")):
+            ctx.upscale(create_test_image(32, 32, 1))  # 1 channel instead of 3
 
-        # Wrong dimensions
-        try:
-            bad_img = np.random.rand(32, 32, 3, 4).astype(np.float32)  # 5D
-            ctx.upscale(bad_img)
-            print("ERROR: Should have raised exception for wrong dimensions")
-        except upscaler.DimensionMismatchError as e:
-            print(f"  Correctly caught dimension error: {e}")
-        except Exception as e:
-            print(f"  Caught exception (type: {type(e).__name__}): {e}")
+        # Wrong dimensions (5D input)
+        with pytest.raises(_expected_exception("DimensionMismatchError")):
+            ctx.upscale(np.random.rand(2, 32, 32, 3, 1).astype(np.float32))
 
-        # Unloaded context
+        # Unloaded context. The top-level UpscalerError is the deprecated
+        # enums alias, not the class the context raises.
         ctx.close()
-        try:
+        if getattr(upscaler, "__binding__", None) == "ctypes":
+            from upscaler.ctypes.exceptions import UpscalerError as ContextError
+        else:
+            ContextError = RuntimeError
+        with pytest.raises(ContextError):
             ctx.upscale(create_test_image(32, 32, 3))
-            print("ERROR: Should have raised exception for closed context")
-        except upscaler.UpscalerError as e:
-            print(f"  Correctly caught closed context: {e}")
-        except Exception as e:
-            print(f"  Caught exception (type: {type(e).__name__}): {e}")
 
     print("Error handling: PASSED")
 
@@ -462,18 +476,17 @@ def test_error_handling(model_path: str):
 def test_thread_settings():
     """Test thread settings."""
     print("\n=== Testing thread settings ===")
-    try:
-        original = upscaler.get_num_threads()
-        print(f"Original threads: {original}")
+    original = upscaler.get_num_threads()
+    print(f"Original threads: {original}")
 
-        upscaler.set_num_threads(4)
-        print(f"After setting to 4: {upscaler.get_num_threads()}")
+    upscaler.set_num_threads(4)
+    assert upscaler.get_num_threads() == 4
+    print(f"After setting to 4: {upscaler.get_num_threads()}")
 
-        upscaler.set_num_threads(original)
-        print(f"Restored to {original}: {upscaler.get_num_threads()}")
-        print("Thread settings: PASSED")
-    except Exception as e:
-        print(f"Thread settings test failed: {e}")
+    upscaler.set_num_threads(original)
+    assert upscaler.get_num_threads() == original
+    print(f"Restored to {original}: {upscaler.get_num_threads()}")
+    print("Thread settings: PASSED")
 
 
 def test_thread_settings_apply_to_context(model_path, monkeypatch):
@@ -517,14 +530,11 @@ def test_thread_settings_apply_to_context(model_path, monkeypatch):
 def test_log_level():
     """Test log level settings."""
     print("\n=== Testing log level ===")
-    try:
-        upscaler.set_log_level(3)  # info
-        print("Log level set to 3 (info)")
-        upscaler.set_log_level(1)  # error
-        print("Log level set to 1 (error)")
-        print("Log level: PASSED")
-    except Exception as e:
-        print(f"Log level test failed: {e}")
+    upscaler.set_log_level(3)  # info
+    print("Log level set to 3 (info)")
+    upscaler.set_log_level(1)  # error
+    print("Log level set to 1 (error)")
+    print("Log level: PASSED")
 
 
 def test_pil_integration():
@@ -543,113 +553,128 @@ def test_pil_integration():
 def test_config_system():
     """Test configuration system."""
     print("\n=== Testing config system ===")
-    try:
-        from upscaler.ctypes import (
-            UpscalerConfig,
-            TilingDefaults,
-            BackendConfig,
-        )
+    pytest.importorskip("upscaler.ctypes")
+    from upscaler.ctypes import (
+        UpscalerConfig,
+        TilingDefaults,
+        BackendConfig,
+    )
 
-        # Test default config
-        config = UpscalerConfig()
-        print(f"Default config: {config.to_dict()}")
+    # Test default config
+    config = UpscalerConfig()
+    assert config.to_dict()
 
-        # Test custom config
-        config = UpscalerConfig(
-            backend=BackendConfig(
-                preferred_backends=[upscaler.BackendType.VULKAN, upscaler.BackendType.CPU],
-                device_id=0,
-            ),
-            processing=upscaler.ProcessingConfig(
-                scale_mode=upscaler.ScaleMode.BILINEAR,
-                tiling=TilingDefaults(tile_width=256, tile_height=256, tile_overlap=16),
-            ),
-        )
-        print(f"Custom config: {config.to_dict()}")
+    # Test custom config
+    config = UpscalerConfig(
+        backend=BackendConfig(
+            preferred_backends=[upscaler.BackendType.VULKAN, upscaler.BackendType.CPU],
+            device_id=0,
+        ),
+        processing=upscaler.ProcessingConfig(
+            scale_mode=upscaler.ScaleMode.BILINEAR,
+            tiling=TilingDefaults(tile_width=256, tile_height=256, tile_overlap=16),
+        ),
+    )
+    assert config.backend.device_id == 0
+    assert config.backend.preferred_backends == [
+        upscaler.BackendType.VULKAN,
+        upscaler.BackendType.CPU,
+    ]
+    assert config.processing.tiling.tile_width == 256
 
-        # Test from_dict
-        config2 = UpscalerConfig.from_dict(config.to_dict())
-        print(f"Round-trip config: {config2.to_dict()}")
+    # Test from_dict round-trip
+    config2 = UpscalerConfig.from_dict(config.to_dict())
+    assert config2.to_dict() == config.to_dict()
 
-        # Test get_config
-        global_config = upscaler.get_config()
-        print(f"Global config loaded: {global_config.log_level}")
+    # Test get_config
+    global_config = upscaler.get_config()
+    assert global_config is not None
+    print(f"Global config loaded: {global_config.log_level}")
 
-        print("Config system: PASSED")
-    except Exception as e:
-        print(f"Config system test failed: {e}")
+    print("Config system: PASSED")
 
 
 def test_exceptions():
     """Test new exception hierarchy."""
     print("\n=== Testing exception hierarchy ===")
-    try:
-        from upscaler.ctypes.exceptions import (
-            UpscalerError,
-            ModelLoadError,
-            BackendError,
-            ProcessingError,
-            CancellationError,
-            DeviceError,
-            ChannelMismatchError,
-            DimensionMismatchError,
-            TileProcessingError,
-            create_exception_from_code,
-        )
+    pytest.importorskip("upscaler.ctypes")
+    from upscaler.ctypes.exceptions import (
+        UpscalerError,
+        ModelLoadError,
+        BackendError,
+        ProcessingError,
+        CancellationError,
+        DeviceError,
+        ChannelMismatchError,
+        DimensionMismatchError,
+        TileProcessingError,
+        create_exception_from_code,
+    )
 
-        # Test creating exceptions
-        exc = ModelLoadError("Failed to load model", model_path="test.gguf")
-        print(f"ModelLoadError: {exc}")
-        print(f"  Context: {exc.context}")
-        print(f"  Suggestion: {exc.suggestion}")
+    # Every specialized error derives from the base error.
+    for exc_cls in (
+        ModelLoadError,
+        BackendError,
+        ProcessingError,
+        CancellationError,
+        DeviceError,
+        ChannelMismatchError,
+        DimensionMismatchError,
+        TileProcessingError,
+    ):
+        assert issubclass(exc_cls, UpscalerError)
 
-        exc = ChannelMismatchError("Channel mismatch", expected=3, got=1)
-        print(f"ChannelMismatchError: {exc}")
+    # Test creating exceptions
+    exc = ModelLoadError("Failed to load model", model_path="test.gguf")
+    assert exc.context["model_path"] == "test.gguf"
+    assert exc.suggestion
+    assert "Failed to load model" in str(exc)
 
-        exc = create_exception_from_code("Test error", upscaler.ErrorCode.CHANNEL_MISMATCH)
-        print(f"Created from code: {type(exc).__name__}")
+    exc = ChannelMismatchError("Channel mismatch", expected=3, got=1)
+    assert "Channel mismatch" in str(exc)
 
-        print("Exception hierarchy: PASSED")
-    except Exception as e:
-        print(f"Exception hierarchy test failed: {e}")
+    exc = create_exception_from_code("Test error", upscaler.ErrorCode.CHANNEL_MISMATCH)
+    assert isinstance(exc, ChannelMismatchError)
+
+    print("Exception hierarchy: PASSED")
 
 
 def test_type_hints():
     """Test that type hints work correctly."""
     print("\n=== Testing type hints ===")
-    try:
-        from upscaler.ctypes.enums import (
-            ModelTypeLiteral,
-            BackendTypeLiteral,
-            ScaleModeLiteral,
-            DataTypeLiteral,
-            DeviceInfoDict,
-            ModelInfoDict,
-            TilingConfigDict,
-        )
+    pytest.importorskip("upscaler.ctypes")
+    from upscaler.ctypes.enums import (
+        ModelTypeLiteral,
+        BackendTypeLiteral,
+        ScaleModeLiteral,
+        DataTypeLiteral,
+        DeviceInfoDict,
+        ModelInfoDict,
+        TilingConfigDict,
+    )
 
-        # Test Literal types
-        model: ModelTypeLiteral = "REALESRGAN"
-        backend: BackendTypeLiteral = "VULKAN"
-        scale: ScaleModeLiteral = "BICUBIC"
-        dtype: DataTypeLiteral = "FLOAT32"
-        print(f"  Literals: {model}, {backend}, {scale}, {dtype}")
+    # Test Literal types (runtime aliases of str)
+    model: ModelTypeLiteral = "REALESRGAN"
+    backend: BackendTypeLiteral = "VULKAN"
+    scale: ScaleModeLiteral = "BICUBIC"
+    dtype: DataTypeLiteral = "FLOAT32"
+    assert (model, backend, scale, dtype) == ("REALESRGAN", "VULKAN", "BICUBIC", "FLOAT32")
 
-        # Test TypedDict (structural typing)
-        dev_info: DeviceInfoDict = {
-            "device_id": 0,
-            "name": "Test GPU",
-            "description": "Test device",
-            "memory_free": 1024,
-            "memory_total": 8192,
-            "backend_type": 3,
-            "backend_name": "VULKAN",
-        }
-        print(f"  DeviceInfoDict: {dev_info}")
+    # Test TypedDict (structural typing): the dict carries every documented key.
+    dev_info: DeviceInfoDict = {
+        "device_id": 0,
+        "name": "Test GPU",
+        "description": "Test device",
+        "memory_free": 1024,
+        "memory_total": 8192,
+        "backend_type": 3,
+        "backend_name": "VULKAN",
+    }
+    assert set(DeviceInfoDict.__annotations__) <= set(dev_info)
+    assert ModelInfoDict.__annotations__
+    assert TilingConfigDict.__annotations__
 
-        print("Type hints: PASSED")
-    except Exception as e:
-        print(f"Type hints test failed: {e}")
+    print("Type hints: PASSED")
 
 
 _CTRL_C_CHILD = r"""

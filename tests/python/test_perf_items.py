@@ -537,7 +537,9 @@ def test_item3_real_model_repeated_direct_calls():
     if not REAL_SRVGG_GGUF.exists():
         pytest.skip(f"Real SRVGG model not found: {REAL_SRVGG_GGUF}")
     ctx = upscaler.UpscalerContext()
-    ctx.load_model(str(REAL_SRVGG_GGUF))
+    # Force CPU: the pinned mean below comes from the CPU custom op, and
+    # Vulkan/other backends accumulate in a different order.
+    ctx.load_model(str(REAL_SRVGG_GGUF), backend=upscaler.BackendType.CPU)
     try:
         img = rng_image(96, 96, seed=101)
         outs = [ctx.upscale(img) for _ in range(3)]

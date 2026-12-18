@@ -13,7 +13,21 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bindings/python"))
 
 import upscaler
-from upscaler.ctypes.exceptions import UpscalerError
+
+try:
+    # ctypes-only parity module (dev-only binding).
+    from upscaler.ctypes.exceptions import UpscalerError
+except ImportError:  # pybind11-only install
+    UpscalerError = upscaler.UpscalerError
+
+# This example uses the richer ctypes-only config objects; the pybind11
+# binding does not export them. Run it against the ctypes binding
+# (upscaler-ctypes/ present, see AGENTS.md).
+if getattr(upscaler, "UpscalerConfig", None) is None:
+    raise SystemExit(
+        "manual_upscale.py needs the dev-only ctypes binding (upscaler-ctypes/): "
+        "BackendConfig/ProcessingConfig/UpscalerConfig are not exported by pybind11."
+    )
 
 PRIMARY_MODEL = ROOT / "models/4x-UltraSharpV2.gguf"
 # Set to None to run only the primary model.
@@ -35,6 +49,13 @@ processing_cfg = upscaler.ProcessingConfig(
 performance_cfg = upscaler.PerformanceConfig(12)
 config = upscaler.UpscalerConfig(backend_cfg, processing_cfg, performance_cfg)
 
+# Honor the configured backend/device instead of forcing Vulkan.
+preferred_backend = (
+    backend_cfg.preferred_backends[0]
+    if backend_cfg.preferred_backends
+    else upscaler.BackendType.AUTO
+)
+
 
 def progress(p):
     print(f"\rProgress: {p * 100:.1f}%", end="", flush=True)
@@ -52,7 +73,7 @@ def upscale_one(model_path, progress_offset):
     followed by a Vulkan device-lost abort).
     """
     with upscaler.Context() as ctx:
-        ctx.load_model(str(model_path), upscaler.BackendType.VULKAN, 0)
+        ctx.load_model(str(model_path), preferred_backend, backend_cfg.device_id)
         ctx.from_config(config)
 
         # Suggest tiling per model, with only that model resident.

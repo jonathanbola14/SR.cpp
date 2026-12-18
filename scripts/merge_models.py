@@ -9,6 +9,27 @@ import argparse
 
 import torch
 
+_SAFETENSORS_SUFFIX = ".safetensors"
+
+
+def load_checkpoint(path: str) -> dict:
+    """Load a checkpoint by suffix: safetensors for .safetensors, torch otherwise."""
+    if path.endswith(_SAFETENSORS_SUFFIX):
+        from safetensors.torch import load_file
+
+        return load_file(path, device="cpu")
+    return torch.load(path, map_location="cpu", weights_only=True)
+
+
+def save_checkpoint(state: dict, path: str) -> None:
+    """Save in the format implied by the destination suffix."""
+    if path.endswith(_SAFETENSORS_SUFFIX):
+        from safetensors.torch import save_file
+
+        save_file({k: v.contiguous() for k, v in state.items()}, path)
+    else:
+        torch.save(state, path)
+
 
 def merge(model_a: dict, model_b: dict, alpha: float) -> dict:
     if model_a.keys() != model_b.keys():
@@ -32,8 +53,8 @@ def merge(model_a: dict, model_b: dict, alpha: float) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-a", default="models/4xRealWebPhoto_v4_dat2.safetensors")
-    parser.add_argument("--model-b", default="models/4x-UltraSharpV2.safetensors")
-    parser.add_argument("--output", default="models/model_merged.pth")
+    parser.add_argument("--model-b", default="models/model_merged.pth")
+    parser.add_argument("--output", default="models/model_merged_out.pth")
     parser.add_argument("--alpha", type=float, default=0.2, help="Weight of model B in [0, 1]")
     args = parser.parse_args()
 
@@ -41,8 +62,8 @@ def main() -> None:
         parser.error("--alpha must be in [0, 1]")
 
     # Carregar checkpoints
-    model_a = torch.load(args.model_a, map_location="cpu", weights_only=True)
-    model_b = torch.load(args.model_b, map_location="cpu", weights_only=True)
+    model_a = load_checkpoint(args.model_a)
+    model_b = load_checkpoint(args.model_b)
 
     # Contar camadas com pesos
     layers_a = sum(1 for key in model_a if key.endswith(".weight"))
@@ -57,7 +78,7 @@ def main() -> None:
     merged = merge(model_a, model_b, args.alpha)
 
     # Salvar modelo combinado
-    torch.save(merged, args.output)
+    save_checkpoint(merged, args.output)
 
     print(f"Merge concluído! Alpha: {args.alpha}")
 

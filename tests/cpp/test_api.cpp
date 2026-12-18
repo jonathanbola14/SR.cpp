@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "../../src/processing/pipeline/processing_internal.h"
@@ -33,8 +34,8 @@
 // Test basic API without model (should fail gracefully)
 void test_null_context()
 {
-    assert(upscaler_init_from_file(nullptr, UPSCALER_BACKEND_AUTO, -1) == nullptr);
-    assert(upscaler_init_from_buffer(nullptr, 0, UPSCALER_BACKEND_AUTO, -1) == nullptr);
+    TEST_REQUIRE(upscaler_init_from_file(nullptr, UPSCALER_BACKEND_AUTO, -1) == nullptr);
+    TEST_REQUIRE(upscaler_init_from_buffer(nullptr, 0, UPSCALER_BACKEND_AUTO, -1) == nullptr);
     upscaler_free(nullptr); // Should not crash
     printf("test_null_context: PASSED\n");
 }
@@ -45,9 +46,9 @@ void test_cpp_api()
     using namespace upscaler;
 
     Context ctx;
-    assert(!ctx); // Should be false before init
-    assert(!ctx.init_from_file("nonexistent.gguf", UPSCALER_BACKEND_AUTO, -1));
-    assert(!ctx);
+    TEST_REQUIRE(!ctx); // Should be false before init
+    TEST_REQUIRE(!ctx.init_from_file("nonexistent.gguf", UPSCALER_BACKEND_AUTO, -1));
+    TEST_REQUIRE(!ctx);
 
     printf("test_cpp_api: PASSED\n");
 }
@@ -183,11 +184,11 @@ static void test_direct_conv_fused_equivalence()
     auto run_one = [](const FCase &c, bool use_fused)
     {
         ggml_backend_t backend = ggml_backend_cpu_init();
-        assert(backend);
+        TEST_REQUIRE(backend);
         struct ggml_init_params params = {ggml_tensor_overhead() * 64 + ggml_graph_overhead(),
                                           nullptr, true};
         struct ggml_context *ctx = ggml_init(params);
-        assert(ctx);
+        TEST_REQUIRE(ctx);
         auto *uctx = new upscaler_context{};
         uctx->backend = backend;
 
@@ -222,7 +223,7 @@ static void test_direct_conv_fused_equivalence()
         ggml_build_forward_expand(graph, out);
 
         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
-        assert(buf);
+        TEST_REQUIRE(buf);
         uint32_t state = 777u + (uint32_t)(c.K * 131 + c.W);
         auto fill = [&state](struct ggml_tensor *t)
         {
@@ -241,7 +242,7 @@ static void test_direct_conv_fused_equivalence()
             fill(bias);
         }
         const ggml_status status = ggml_backend_graph_compute(backend, graph);
-        assert(status == GGML_STATUS_SUCCESS);
+        TEST_REQUIRE(status == GGML_STATUS_SUCCESS);
 
         const float *data = (const float *)out->data;
         std::vector<float> result(data, data + ggml_nelements(out));
@@ -311,11 +312,11 @@ static void test_direct_conv_packed_equivalence()
     auto run_one = [](const PCase &c, bool use_packed)
     {
         ggml_backend_t backend = ggml_backend_cpu_init();
-        assert(backend);
+        TEST_REQUIRE(backend);
         struct ggml_init_params params = {ggml_tensor_overhead() * 64 + ggml_graph_overhead(),
                                           nullptr, true};
         struct ggml_context *ctx = ggml_init(params);
-        assert(ctx);
+        TEST_REQUIRE(ctx);
         auto *uctx = new upscaler_context{};
         uctx->backend = backend;
 
@@ -350,7 +351,7 @@ static void test_direct_conv_packed_equivalence()
         ggml_build_forward_expand(graph, out);
 
         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
-        assert(buf);
+        TEST_REQUIRE(buf);
         uint32_t state = 4242u + (uint32_t)(c.K * 131 + c.W);
         auto nextf = [&state]()
         {
@@ -403,7 +404,7 @@ static void test_direct_conv_packed_equivalence()
             fill(bias);
         }
         const ggml_status status = ggml_backend_graph_compute(backend, graph);
-        assert(status == GGML_STATUS_SUCCESS);
+        TEST_REQUIRE(status == GGML_STATUS_SUCCESS);
 
         const float *data = (const float *)out->data;
         std::vector<float> result(data, data + ggml_nelements(out));
@@ -458,11 +459,11 @@ static void test_depthwise_conv_equivalence()
     auto run_one = [](const DCase &c, bool use_direct)
     {
         ggml_backend_t backend = ggml_backend_cpu_init();
-        assert(backend);
+        TEST_REQUIRE(backend);
         struct ggml_init_params params = {ggml_tensor_overhead() * 64 + ggml_graph_overhead(),
                                           nullptr, true};
         struct ggml_context *ctx = ggml_init(params);
-        assert(ctx);
+        TEST_REQUIRE(ctx);
         auto *uctx = new upscaler_context{};
         uctx->backend = backend;
 
@@ -488,7 +489,7 @@ static void test_depthwise_conv_equivalence()
         ggml_build_forward_expand(graph, out);
 
         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
-        assert(buf);
+        TEST_REQUIRE(buf);
         uint32_t state = 99u + (uint32_t)(c.K * 977 + c.W);
         auto fill = [&state](struct ggml_tensor *t)
         {
@@ -507,7 +508,7 @@ static void test_depthwise_conv_equivalence()
             fill(bias);
         }
         const ggml_status status = ggml_backend_graph_compute(backend, graph);
-        assert(status == GGML_STATUS_SUCCESS);
+        TEST_REQUIRE(status == GGML_STATUS_SUCCESS);
 
         const float *data = (const float *)out->data;
         std::vector<float> result(data, data + ggml_nelements(out));
@@ -591,7 +592,7 @@ void test_store_model_output_band_equivalence()
 
         struct ggml_init_params params = {ggml_tensor_overhead() * 8, NULL, true};
         struct ggml_context *gctx = ggml_init(params);
-        assert(gctx);
+        TEST_REQUIRE(gctx);
 
         const int model_C = bc.packed ? bc.C * bc.scale * bc.scale : bc.C;
         const int out_W = bc.packed ? bc.W * bc.scale : bc.W;
@@ -624,7 +625,7 @@ void test_store_model_output_band_equivalence()
                                                          out_H, out_W, full.data());
         const bool band_ok = upscaler_store_model_output_band(
             uctx, output_tensor, model.data(), input.data(), bc.N, bc.H, bc.W, bc.C, out_H, out_W,
-            band.data(), bc.band_y0, bc.band_rows, 0, (int)output_tensor->ne[1]);
+            band.data(), bc.band_y0, bc.band_rows, 0, (int)output_tensor->ne[1], 0);
         if (!full_ok || !band_ok)
         {
             fprintf(stderr, "band store failed (packed=%d band_y0=%d)\n", (int)bc.packed,
@@ -681,7 +682,7 @@ void test_store_model_output_band_equivalence()
             std::vector<float> band2((size_t)bc.N * bc.band_rows * out_W * bc.C, -99.0f);
             const bool rebased_ok = upscaler_store_model_output_band(
                 uctx, output_tensor, local.data(), input.data(), bc.N, bc.H, bc.W, bc.C, out_H,
-                out_W, band2.data(), bc.band_y0, bc.band_rows, in_row_begin, plane_rows);
+                out_W, band2.data(), bc.band_y0, bc.band_rows, in_row_begin, plane_rows, 0);
             if (!rebased_ok || band != band2)
             {
                 fprintf(stderr, "rebased band mismatch (packed=%d band_y0=%d band_rows=%d)\n",
@@ -716,12 +717,12 @@ void test_store_model_output_band_equivalence()
 static void test_shared_weight_arena()
 {
     ggml_backend_t backend = ggml_backend_cpu_init();
-    assert(backend);
+    TEST_REQUIRE(backend);
 
     struct ggml_init_params mparams = {ggml_tensor_overhead() * 64 + ggml_graph_overhead(), nullptr,
                                        false};
     struct ggml_context *model_ctx = ggml_init(mparams);
-    assert(model_ctx);
+    TEST_REQUIRE(model_ctx);
     struct ggml_tensor *src_w = ggml_new_tensor_4d(model_ctx, GGML_TYPE_F32, 3, 3, 2, 4);
     ggml_set_name(src_w, "conv.weight");
     struct ggml_tensor *src_b = ggml_new_tensor_4d(model_ctx, GGML_TYPE_F32, 4, 1, 1, 1);
@@ -747,7 +748,7 @@ static void test_shared_weight_arena()
         struct ggml_init_params params = {ggml_tensor_overhead() * 64 + ggml_graph_overhead(),
                                           nullptr, true};
         struct ggml_context *c = ggml_init(params);
-        assert(c);
+        TEST_REQUIRE(c);
         return c;
     };
     const float const_vals[5] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
@@ -865,6 +866,11 @@ static void test_shared_weight_arena()
     ggml_free(c3);
 
     // Fallback: per-graph buffer, payloads copied again (999 visible).
+    // Save the original env value so the test leaves the process as it found it.
+    const char *shared_weights_env = getenv("UPSCALER_SHARED_WEIGHTS");
+    const bool shared_weights_was_set = shared_weights_env != nullptr;
+    const std::string shared_weights_original =
+        shared_weights_was_set ? shared_weights_env : std::string();
     setenv("UPSCALER_SHARED_WEIGHTS", "0", 1);
     struct ggml_context *c4 = make_compute_ctx();
     struct ggml_tensor *dst_w4 = ggml_new_tensor_4d(c4, GGML_TYPE_F32, 3, 3, 2, 4);
@@ -886,7 +892,14 @@ static void test_shared_weight_arena()
     ARENA_REQUIRE(((const float *)dst_w4->data)[0] == 999.0f);
     ggml_backend_buffer_free(buf);
     buf = NULL;
-    setenv("UPSCALER_SHARED_WEIGHTS", "1", 1);
+    if (shared_weights_was_set)
+    {
+        setenv("UPSCALER_SHARED_WEIGHTS", shared_weights_original.c_str(), 1);
+    }
+    else
+    {
+        unsetenv("UPSCALER_SHARED_WEIGHTS");
+    }
     ggml_free(c4);
 
     ggml_free(c1);

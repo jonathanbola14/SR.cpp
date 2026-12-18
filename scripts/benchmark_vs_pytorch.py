@@ -74,7 +74,8 @@ from pathlib import Path
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT))
+# The `upscaler` package lives in bindings/python (not at the repo root).
+sys.path.insert(0, str(REPO_ROOT / "bindings" / "python"))
 
 try:
     import torch
@@ -92,6 +93,31 @@ except Exception as exc:  # biblioteca não compilada / libupscaler.so ausente
     _LIB_IMPORT_ERROR = exc
 else:
     _LIB_IMPORT_ERROR = None
+
+
+# ---------------------------------------------------------------------------
+# Serialização de TilingConfig (pybind11 expõe atributos; ctypes tem to_dict)
+# ---------------------------------------------------------------------------
+
+
+def tiling_to_dict(cfg):
+    """TilingConfig -> dict, funcionando com os dois bindings.
+
+    O TilingConfig do pybind11 não tem to_dict() (só atributos), então
+    montamos o dicionário a partir dos campos com fallback via getattr.
+    """
+    if cfg is None:
+        return None
+    to_dict = getattr(cfg, "to_dict", None)
+    if callable(to_dict):
+        return to_dict()
+    return {
+        "tile_width": int(getattr(cfg, "tile_width", 0)),
+        "tile_height": int(getattr(cfg, "tile_height", 0)),
+        "tile_overlap": int(getattr(cfg, "tile_overlap", 0)),
+        "batch_size": int(getattr(cfg, "batch_size", 1)),
+        "pipeline_depth": int(getattr(cfg, "pipeline_depth", 1)),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +243,17 @@ def build_srvgg(state_dict, scale_hint):
 
 def load_torch_model(pth_path, scale_hint):
     """Retorna (modelo, scale, descrição) ou levanta UnsupportedTorchModel."""
-    obj = torch.load(pth_path, map_location="cpu", weights_only=False)
+    try:
+        # weights_only=True is the safe default (no arbitrary pickle execution).
+        obj = torch.load(pth_path, map_location="cpu", weights_only=True)
+    except Exception:
+        # Some checkpoints pickle a whole nn.Module, which weights_only rejects.
+        print(
+            f"AVISO: {pth_path} exige unpickling completo (weights_only=False); "
+            "só carregue checkpoints em que confia.",
+            file=sys.stderr,
+        )
+        obj = torch.load(pth_path, map_location="cpu", weights_only=False)
     if nn is not None and isinstance(obj, nn.Module):
         model = obj
         with torch.no_grad():
@@ -887,7 +923,7 @@ def main(argv=None):
         "torch_scale": torch_scale,
         "torch_desc": torch_desc,
         "torch_version": (torch.__version__ if torch is not None else None),
-        "suggested_tiling": (suggested.to_dict() if suggested is not None else None),
+        "suggested_tiling": tiling_to_dict(suggested),
         "equivalence": equivalence,
         "baseline": baseline_name,
     }
